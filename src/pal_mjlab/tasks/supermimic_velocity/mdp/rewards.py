@@ -45,6 +45,7 @@ __all__ = [
   "track_linear_velocity",
   "track_angular_velocity",
   "upright",
+  "tilt_l2",
   "variable_posture",
   "posture_l2",
   "body_angular_velocity_penalty",
@@ -140,6 +141,17 @@ def upright(b: Batch, std: float, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
   gravity[:, 2] = -1.0
   projected = quat_apply_inverse(quat, gravity)
   return torch.exp(-torch.sum(torch.square(projected[:, :2]), dim=1) / std**2)
+
+
+@imaginable
+def tilt_l2(b: Batch, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG) -> torch.Tensor:
+  """``upright``'s exponent, |g_xy|² (sin² of the tilt), as a penalty: its gradient grows
+  with the tilt, where the kernel's has faded."""
+  quat = b.kin.body_quat[:, _body(b, asset_cfg)]
+  gravity = torch.zeros_like(quat[:, :3])
+  gravity[:, 2] = -1.0
+  projected = quat_apply_inverse(quat, gravity)
+  return torch.sum(torch.square(projected[:, :2]), dim=1)
 
 
 def _posture_error(

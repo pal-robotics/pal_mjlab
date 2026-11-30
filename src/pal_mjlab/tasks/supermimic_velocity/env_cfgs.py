@@ -67,11 +67,15 @@ FOOT_CLEARANCE_WEIGHT = -2.0
 # deviation) pulls back from there.
 POSE_WEIGHT = 2.0
 POSTURE_L2_WEIGHT = -0.1
-# Upright, against falls: heavier (PPO: 2) and wider (PPO: 0.447). PPO's kernel peaks at
-# 18 deg of tilt and is flat past ~40 deg (45 deg: 23% of its peak gradient), so a falling
-# robot got no pull back; std 0.7 peaks at ~30 deg and keeps ~60% of it at 45 deg.
+# Upright: PPO's kernel width (std 0.447), heavier (PPO: 2), for the pull near upright that
+# holds a standing robot; a wide kernel (std 0.7) cut it to ~60% below 10 deg and made
+# leaning cheap, and the policy fell more when standing. Past ~25 deg this kernel fades
+# (45 deg: 23% of its peak gradient), so a quadratic penalty on the tilt (its exponent,
+# |g_xy|², gradient 2 sin(tilt)) pulls a falling robot back: the same split as the
+# linear tracking's fine kernel and the pose's L2 penalty.
 UPRIGHT_WEIGHT = 3.0
-UPRIGHT_STD = 0.7
+UPRIGHT_STD = 0.447
+TILT_L2_WEIGHT = -2.0
 
 
 def pal_kangaroo_flat_supermimic_env_cfg(play: bool = False) -> SuperMimicEnvCfg:
@@ -164,6 +168,11 @@ def pal_kangaroo_flat_supermimic_env_cfg(play: bool = False) -> SuperMimicEnvCfg
       func=mdp.upright,
       weight=UPRIGHT_WEIGHT,
       params={"std": UPRIGHT_STD, "asset_cfg": p["upright"]["asset_cfg"]},
+    ),
+    "tilt_l2": RewardTermCfg(
+      func=mdp.tilt_l2,
+      weight=TILT_L2_WEIGHT,
+      params={"asset_cfg": p["upright"]["asset_cfg"]},
     ),
     "pose": term(
       "pose",
