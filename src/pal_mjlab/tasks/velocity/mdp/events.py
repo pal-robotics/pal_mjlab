@@ -4,6 +4,7 @@ import torch
 from mjlab.actuator.pd_actuator import IdealPdActuator
 from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
 from mjlab.envs.mdp.events import reset_root_state_uniform, resolve_env_ids
+from mjlab.managers.event_manager import RecomputeLevel, requires_model_fields
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 from pal_mjlab.actuators import BacklashPdActuator
@@ -129,3 +130,43 @@ def randomize_pd_gains_by_target(
       kp=act.default_stiffness[env_ids] * kp,
       kd=act.default_damping[env_ids] * kd,
     )
+
+
+@requires_model_fields("body_mass", recompute=RecomputeLevel.set_const)
+def randomize_carry_payload(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  command_name: str,
+  payload_body_names: tuple[str, str],
+  box_mass_range: tuple[float, float],
+  object_mass_range: tuple[float, float],
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> None:
+  """Pick each episode's carrying mode and add the matching payload (reset mode).
+
+  The mode is sampled here and preset on the arm pose command (whose reset runs
+  after the events), so the payload matches the arm poses of the episode:
+
+  - box: ``box_mass_range`` split evenly between both payload bodies (left,
+    right), e.g. the wrists of a robot holding a box with both arms.
+  - one hand: ``object_mass_range`` on that hand's payload body.
+  - free: no payload.
+
+  The masses are added as point masses at the bodies' centers of mass.
+  """
+  env_ids = resolve_env_ids(env, env_ids)
+  term = env.command_manager.get_term(command_name)
+  modes = term.preset_episode_modes(env_ids)  # type: ignore[attr-defined]
+  asset = env.scene[asset_cfg.name]
+  local_ids, _ = asset.find_bodies(payload_body_names, preserve_order=True)
+  body_ids = asset.indexing.body_ids[local_ids]
+
+  n = len(env_ids)
+  added = torch.zeros(n, 2, device=env.device)
+  box = torch.empty(n, device=env.device).uniform_(*box_mass_range)
+  obj = torch.empty(n, device=env.device).uniform_(*object_mass_range)
+  added[:, 0] = torch.where(modes == 1, box / 2, torch.where(modes == 2, obj, 0.0))
+  added[:, 1] = torch.where(modes == 1, box / 2, torch.where(modes == 3, obj, 0.0))
+
+  default = env.sim.get_default_field("body_mass")[body_ids]
+  env.sim.model.body_mass[env_ids[:, None], body_ids[None, :]] = default + added

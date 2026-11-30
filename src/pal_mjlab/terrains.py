@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from typing import Literal
 
 import mujoco
 import numpy as np
+from mjlab.terrains.heightfield_terrains import color_by_height
 from mjlab.terrains.terrain_generator import (
   SubTerrainCfg,
   TerrainGeometry,
@@ -99,3 +101,96 @@ class BoxStraightStairsTerrainCfg(SubTerrainCfg):
     else:
       origin = np.array([x_start / 2.0, y_center, 0.0])
     return TerrainOutput(origin=origin, geometries=geometries)
+
+
+@dataclass(kw_only=True)
+class HfConstantRampTerrainCfg(SubTerrainCfg):
+  """Square platform surrounded by four planar ramps of constant grade.
+
+  Unlike ``HfPyramidSlopedTerrainCfg``, whose height is the product of the x and y
+  ramps (so the grade changes along the way), every face here is a plane: walking
+  straight away from the platform keeps the same inclination until the patch
+  edge, like a real ramp. The grade is interpolated by difficulty, so the
+  curriculum rows give ramps of increasing inclination.
+
+  Not inverted: the platform is on top (spawn there and walk down, or walk up from
+  a neighbouring patch). Inverted: the platform is at the bottom of a bowl (spawn
+  there and walk up). The patch edges are always at height 0.
+  """
+
+  slope_range: tuple[float, float]
+  """Min and max grade (rise / run), interpolated by difficulty."""
+  platform_width: float = 0.8
+  """Side length of the flat square platform at the center, in meters."""
+  inverted: bool = False
+  """If True, the platform is at the bottom (walk up the ramps)."""
+  border_width: float = 0.0
+  """Flat border at height 0 around the ramps, in meters."""
+  horizontal_scale: float = 0.05
+  """Heightfield grid resolution along x and y, in meters per cell."""
+  vertical_scale: float = 0.002
+  """Heightfield height resolution, in meters per unit."""
+  base_thickness_ratio: float = 1.0
+  """Ratio of the heightfield base thickness to its maximum surface height."""
+
+  def __post_init__(self) -> None:
+    ramp_half = min(self.size) / 2 - self.border_width
+    if self.platform_width / 2 >= ramp_half:
+      raise ValueError("platform_width leaves no room for the ramps.")
+
+  def heights(self, difficulty: float) -> np.ndarray:
+    """Surface height (m) per cell, indexed [x, y]."""
+    grade = self.slope_range[0] + difficulty * (
+      self.slope_range[1] - self.slope_range[0]
+    )
+    nx = int(round(self.size[0] / self.horizontal_scale)) + 1
+    ny = int(round(self.size[1] / self.horizontal_scale)) + 1
+    x = np.linspace(-self.size[0] / 2, self.size[0] / 2, nx)
+    y = np.linspace(-self.size[1] / 2, self.size[1] / 2, ny)
+    # Chebyshev distance: square level sets, i.e. four planar faces.
+    dist = np.maximum(np.abs(x)[:, None], np.abs(y)[None, :])
+    inner = self.platform_width / 2
+    outer = min(self.size) / 2 - self.border_width
+    climb = np.clip(dist, inner, outer) - inner  # Run along the ramp, in meters.
+    height = grade * (outer - inner)
+    if self.inverted:
+      return grade * climb - height  # Platform at the bottom, edges at 0.
+    return height - grade * climb  # Platform on top, edges at 0.
+
+  def function(
+    self, difficulty: float, spec: mujoco.MjSpec, rng: np.random.Generator
+  ) -> TerrainOutput:
+    del rng  # Deterministic for a given difficulty.
+    body = spec.body("terrain")
+    z = self.heights(difficulty)
+    z_min, z_max = float(z.min()), float(z.max())
+    span = max(z_max - z_min, self.vertical_scale)
+    # MuJoCo hfields lay rows along y and columns along x.
+    normalized = np.ascontiguousarray(((z - z_min) / span).T)
+    noise = np.rint((z - z_min) / self.vertical_scale).astype(np.int16).T
+
+    unique_id = uuid.uuid4().hex
+    field = spec.add_hfield(
+      name=f"hfield_{unique_id}",
+      size=[
+        self.size[0] / 2,
+        self.size[1] / 2,
+        span,
+        span * self.base_thickness_ratio,
+      ],
+      nrow=normalized.shape[0],
+      ncol=normalized.shape[1],
+      userdata=normalized.flatten().astype(np.float32).tolist(),
+    )
+    material = color_by_height(spec, noise, unique_id, z_min + normalized * span)
+    geom = body.add_geom(
+      type=mujoco.mjtGeom.mjGEOM_HFIELD,
+      hfieldname=field.name,
+      pos=[self.size[0] / 2, self.size[1] / 2, z_min],
+      material=material,
+    )
+    center_z = float(z[z.shape[0] // 2, z.shape[1] // 2])
+    origin = np.array([self.size[0] / 2, self.size[1] / 2, center_z])
+    return TerrainOutput(
+      origin=origin, geometries=[TerrainGeometry(geom=geom, hfield=field)]
+    )

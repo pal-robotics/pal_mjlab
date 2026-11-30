@@ -51,7 +51,7 @@ from pal_mjlab.robots import (
   get_kangaroo_robot_cfg,
 )
 from pal_mjlab.tasks.velocity import mdp
-from pal_mjlab.terrains import BoxStraightStairsTerrainCfg
+from pal_mjlab.terrains import BoxStraightStairsTerrainCfg, HfConstantRampTerrainCfg
 
 # Hip roll backlash measured on the real robot: ~2 cm of free lateral foot motion
 # with the leg in the air in position control. With the ~0.74-0.80 m hip-roll-to-sole
@@ -1068,6 +1068,270 @@ def pal_kangaroo_run_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   cfg.rewards["joint_vel_limits"].params["velocity_limits"] = {
     name: (-limit, limit) for name, limit in KANGAROO_REAL_LEG_VEL_LIMITS.items()
   }
+
+  return cfg
+
+
+def pal_kangaroo_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Create PAL Robotics KANGAROO walking velocity configuration.
+
+  Meant to be trained from scratch for everyday walking: normal use is -1.0 to
+  1.2 m/s forward, and small commands (0.1, 0.3, -0.2 m/s) must be tracked
+  precisely. Keeps the robustness settings of the run task (real leg speed limits,
+  foot-to-shin margin, backlash, latency and gain randomization, progress-gated air
+  time and arm swing), but:
+
+  - Commands: walking speeds instead of the 4.5 m/s running range, with a short
+    speed curriculum.
+  - Rewards: a narrow tracking kernel on a stride-averaged velocity on top of the
+    wide instantaneous one, for precise low-speed tracking.
+  - Terrain: the rough-terrain obstacles again (the run task had capped them to
+    street level), about 25 % higher at the hardest level, plus constant-grade
+    ramps going up and down at increasing inclination.
+  """
+  cfg = pal_kangaroo_run_env_cfg(play=play)
+
+  ### COMMANDS
+
+  # Normal use is -1.0 to 1.2 m/s forward. Forward goes a bit beyond (1.5 m/s), so
+  # 1.2 m/s is not at the edge of the range. Lateral and turning as for walking.
+  # Speed curriculum (from scratch): half range first, then the full one.
+  twist_cmd = cfg.commands["twist"]
+  assert isinstance(twist_cmd, mdp.UniformVelocityCommandCfg)
+  twist_cmd.ranges.lin_vel_x = (-0.5, 0.5)
+  twist_cmd.ranges.lin_vel_y = (-0.3, 0.3)
+  twist_cmd.ranges.ang_vel_z = (-0.5, 0.5)
+  command_vel_curriculum = cfg.curriculum["command_vel"]
+  assert isinstance(command_vel_curriculum, CurriculumTermCfg)
+  command_vel_curriculum.params["velocity_stages"] = [
+    {
+      "step": 0,
+      "lin_vel_x": (-0.5, 0.5),
+      "lin_vel_y": (-0.3, 0.3),
+      "ang_vel_z": (-0.5, 0.5),
+    },
+    {
+      "step": 3000 * 24,
+      "lin_vel_x": (-1.0, 1.0),
+      "lin_vel_y": (-0.5, 0.5),
+      "ang_vel_z": (-1.0, 1.0),
+    },
+    {"step": 6000 * 24, "lin_vel_x": (-1.0, 1.5)},
+  ]
+
+  ### REWARDS
+
+  # Precise tracking of small commands. The wide instantaneous term (sigma 0.32
+  # m/s below 1.6 m/s) barely separates 0.1 m/s from standing still (0.90 vs 1.0)
+  # but gives the gradient needed from scratch, so it stays. A second, narrow
+  # term (sigma 0.1 m/s, or 10 % of the command above 1 m/s) rewards the mean
+  # speed over about a stride (0.5 s average), so the normal within-stride speed
+  # oscillation of walking is not punished: standing on a 0.1 m/s command gives
+  # 0.37, 0.05 m/s of error 0.78. The z velocity (bouncing) is left out of it.
+  cfg.rewards["track_linear_velocity_precise"] = RewardTermCfg(
+    func=mdp.track_linear_velocity_filtered,
+    weight=1.5,
+    params={
+      "command_name": "twist",
+      "std": 0.1,
+      "std_per_mps": 0.1,
+      "time_constant": 0.5,
+    },
+  )
+
+  ### TERRAIN
+
+  assert cfg.scene.terrain is not None
+  terrain_generator = cfg.scene.terrain.terrain_generator
+  assert terrain_generator is not None
+  # Walking covers at most ~40 m per episode: the rough-terrain border is enough.
+  terrain_generator.border_width = 20.0
+  # The rough-terrain set (see pal_kangaroo_rough_env_cfg), heights at difficulty 1
+  # raised by ~25 %. Ramps: a platform with four planar faces of constant grade,
+  # from flat up to 0.3 (16.7 deg, 0.48 m over 1.6 m) at the hardest level. On
+  # ramp_down the robot spawns on top, on ramp_up at the bottom of a bowl.
+  rough = pal_kangaroo_rough_env_cfg().scene.terrain
+  assert rough is not None and rough.terrain_generator is not None
+  r = rough.terrain_generator.sub_terrains
+  terrain_generator.sub_terrains = {
+    "flat": replace(r["flat"], proportion=0.1),
+    "pebbles": replace(r["pebbles"], proportion=0.15, box_height_range=(0.02, 0.06)),
+    "random_boxes": replace(
+      r["random_boxes"], proportion=0.15, box_height_range=(0.02, 0.15)
+    ),
+    "random_grid_fine": replace(
+      r["random_grid_fine"], proportion=0.1, grid_height_range=(0.01, 0.05)
+    ),
+    "random_grid_coarse": replace(
+      r["random_grid_coarse"], proportion=0.1, grid_height_range=(0.01, 0.09)
+    ),
+    "hf_discrete_obstacles": replace(
+      r["hf_discrete_obstacles"], proportion=0.1, obstacle_height_range=(0.01, 0.08)
+    ),
+    "perlin_noise": replace(
+      r["perlin_noise"], proportion=0.1, height_range=(0.02, 0.25)
+    ),
+    "ramp_down": HfConstantRampTerrainCfg(
+      proportion=0.1, slope_range=(0.0, 0.3), platform_width=0.8
+    ),
+    "ramp_up": HfConstantRampTerrainCfg(
+      proportion=0.1, slope_range=(0.0, 0.3), platform_width=0.8, inverted=True
+    ),
+  }
+
+  return cfg
+
+
+def pal_kangaroo_walk_carry_grippers_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Create PAL Robotics KANGAROO (7-DoF arms, grippers) walk-while-carrying config.
+
+  The walking task (speeds, terrain, ramps, robustness), on the grippers model,
+  with the arms holding a commanded pose instead of swinging. The default use
+  case is walking while holding a box with both arms (up to 5 kg) or a small
+  object in one hand:
+
+  - Arm pose command (``arm_pose``): per episode a carrying mode (box, one hand
+    left/right, or free arms), starting with the arms at a pose of that mode and
+    moving smoothly to new poses of the same mode every 4-8 s. Poses come from a
+    library of collision-free poses (forward kinematics, see ``arm_poses``).
+  - Arm actions are residuals around the commanded pose (zero action holds it).
+    On the robot, the deployer must add the arm command to the arm actions the
+    same way, and feed the command to the policy.
+  - Payload: 0-5 kg split between both wrists for the box, 0-1 kg in the holding
+    hand for one-hand poses, nothing for free arms.
+  - Rewards: arm pose tracking replaces the arm swing; the default-pose reward
+    only covers legs and pelvis.
+
+  Controller switch (WBC teleoperation -> this policy -> back to WBC): the
+  episode starts standing, with legs and pelvis slightly off their default pose
+  and the arms at the commanded pose; 70 % of the episodes keep that arm pose for
+  the whole episode (as on the robot, where the command is the pose left by the
+  WBC). The previous action starts at the one holding the current pose, and
+  target jumps are penalized more during the first 0.5 s. On the robot, at the
+  switch: arm command = arm joint positions (or the WBC arm targets), kept
+  constant; last action = (q - default) / scale for legs and pelvis, 0 for arms.
+  """
+  cfg = pal_kangaroo_walk_env_cfg(play=play)
+
+  ### ROBOT: grippers model (7-DoF arms), keeping the leg actuator changes.
+
+  robot_cfg = cfg.scene.entities["robot"]
+  assert robot_cfg.articulation is not None
+  grippers_cfg = get_kangaroo_grippers_robot_cfg()
+  assert grippers_cfg.articulation is not None
+  robot_cfg.spec_fn = grippers_cfg.spec_fn
+  present = {a.target_names_expr for a in robot_cfg.articulation.actuators}
+  extra = tuple(
+    a for a in grippers_cfg.articulation.actuators if a.target_names_expr not in present
+  )
+  robot_cfg.articulation = replace(
+    robot_cfg.articulation, actuators=robot_cfg.articulation.actuators + extra
+  )
+
+  ### COMMANDS
+
+  arm_cmd = mdp.ArmPoseCommandCfg(
+    resampling_time_range=(4.0, 8.0), static_episode_prob=0.7
+  )
+  cfg.commands["arm_pose"] = arm_cmd
+  arm_joints = arm_cmd.library.left_joint_names + arm_cmd.library.right_joint_names
+
+  ### ACTIONS: arm targets relative to the arm command.
+
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  action_kwargs = {
+    f.name: getattr(joint_pos_action, f.name)
+    for f in fields(joint_pos_action)
+    if f.init
+  }
+  action_kwargs.update(
+    scale=KANGAROO_GRIPPERS_ACTION_SCALE,
+    actuator_names=KANGAROO_GRIPPERS_ACTUATOR_NAMES,
+  )
+  cfg.actions["joint_pos"] = mdp.ArmCommandJointPositionActionCfg(
+    **action_kwargs, arm_command_name="arm_pose", init_hold_current_pose=True
+  )
+
+  ### EVENTS: payload matching the carrying mode of the episode.
+
+  payload_bodies = ("arm_left_7_link", "arm_right_7_link")
+  cfg.events["carry_payload"] = EventTermCfg(
+    mode="reset",
+    func=mdp.randomize_carry_payload,
+    params={
+      "command_name": "arm_pose",
+      "payload_body_names": payload_bodies,
+      "box_mass_range": (0.0, 5.0),
+      "object_mass_range": (0.0, 1.0),
+    },
+  )
+
+  # Start from a standing pose slightly off the default one, as left by the WBC:
+  # +-0.05 rad on leg and pelvis joints, +-2 cm on the leg length (applied after
+  # the default joint reset; the arms are set by the arm command).
+  cfg.events["lower_body_start_offset"] = EventTermCfg(
+    mode="reset",
+    func=mdp.reset_joints_by_offset,
+    params={
+      "position_range": (-0.05, 0.05),
+      "velocity_range": (0.0, 0.0),
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=(
+          r"^(?!leg_.*_femur_joint$|leg_.*_knee_joint$|leg_.*_length_joint$)"
+          r"(leg_|pelvis_).*$",
+        ),
+      ),
+    },
+  )
+  cfg.events["leg_length_start_offset"] = EventTermCfg(
+    mode="reset",
+    func=mdp.reset_joints_by_offset,
+    params={
+      "position_range": (-0.02, 0.02),
+      "velocity_range": (0.0, 0.0),
+      "asset_cfg": SceneEntityCfg("robot", joint_names=(REGEX_LEG_LENGTH_JOINTS_ONLY,)),
+    },
+  )
+
+  ### OBSERVATIONS
+
+  for group in ("actor", "critic"):
+    cfg.observations[group].terms["arm_command"] = ObservationTermCfg(
+      func=mdp.generated_commands, params={"command_name": "arm_pose"}
+    )
+  cfg.observations["critic"].terms["payload"] = ObservationTermCfg(
+    func=mdp.added_body_mass,
+    params={"asset_cfg": SceneEntityCfg("robot", body_names=payload_bodies)},
+  )
+
+  ### REWARDS
+
+  # The arms hold the commanded pose instead of swinging.
+  del cfg.rewards["arm_swing"]
+  # Holding a box, the arms must not drift from the commanded pose.
+  cfg.rewards["arm_pose_tracking"] = RewardTermCfg(
+    func=mdp.arm_pose_tracking,
+    weight=1.5,
+    params={"command_name": "arm_pose", "std": 0.2},
+  )
+  # Smooth controller switch: target jumps cost 5x more in the first 0.5 s.
+  cfg.rewards["action_rate_after_reset"] = RewardTermCfg(
+    func=mdp.action_rate_after_reset, weight=-1.0, params={"duration": 0.5}
+  )
+  # Default-pose reward on legs and pelvis only (it pulled the arms to default).
+  pose = cfg.rewards["pose"]
+  lower_body = r"^(?!leg_.*_femur_joint$|leg_.*_knee_joint$)(leg_|pelvis_).*$"
+  pose.params["asset_cfg"].joint_names = (lower_body,)
+  pose.params["std_standing"] = {lower_body: 0.05}
+  for key in ("std_walking", "std_running"):
+    pose.params[key] = {
+      k: v for k, v in pose.params[key].items() if not k.startswith("arm_")
+    }
+  assert all(n.startswith("arm_") for n in arm_joints)
 
   return cfg
 

@@ -40,3 +40,17 @@ def imu_projected_gravity(
   # print(f"proj{asset.data.projected_gravity_b}")
   # Project to IMU frame (same as your C++ code)
   return quat_apply_inverse(imu_quat, gravity_w)
+
+
+def added_body_mass(
+  env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
+) -> torch.Tensor:
+  """Mass added to the bodies of ``asset_cfg`` (e.g. a payload), in kg.
+
+  Privileged (critic) observation: the difference between the current and the
+  default body mass.
+  """
+  asset = env.scene[asset_cfg.name]
+  body_ids = asset.indexing.body_ids[asset_cfg.body_ids]
+  default = env.sim.get_default_field("body_mass")[body_ids]
+  return env.sim.model.body_mass[:, body_ids] - default

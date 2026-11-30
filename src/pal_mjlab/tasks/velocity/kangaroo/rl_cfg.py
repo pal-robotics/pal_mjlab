@@ -57,3 +57,15 @@ def pal_kangaroo_run_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
   cfg = pal_kangaroo_ppo_runner_cfg()
   cfg.max_iterations = 12_000
   return cfg
+
+
+def pal_kangaroo_walk_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+  """RL runner configuration for training the walking task from scratch.
+
+  Same experiment name as the velocity runner. 20000 iterations: full speed range
+  from 6000, the rest for the terrain curriculum to climb the harder rows. Override
+  with ``--agent.max-iterations``.
+  """
+  cfg = pal_kangaroo_ppo_runner_cfg()
+  cfg.max_iterations = 20_000
+  return cfg

@@ -1,15 +1,23 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
+from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
 from mjlab.tasks.velocity.mdp.velocity_command import (
   UniformVelocityCommand,
   UniformVelocityCommandCfg,
 )
 
+from pal_mjlab.tasks.velocity.mdp.arm_poses import (
+  ArmPoseLibraryCfg,
+  build_arm_pose_library,
+)
+
 if TYPE_CHECKING:
+  from mjlab.entity import Entity
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
 
 
@@ -277,3 +285,188 @@ class SpeedCoupledVelocityCommandCfg(UniformVelocityCommandCfg):
 
   def build(self, env: ManagerBasedRlEnv) -> SpeedCoupledVelocityCommand:
     return SpeedCoupledVelocityCommand(self, env)
+
+
+class ArmPoseCommand(CommandTerm):
+  """Arm joint targets for walking while carrying an object.
+
+  Each episode has a carrying mode, fixed for the whole episode:
+
+  - ``free`` (0): any collision-free arm pose (including the default one).
+  - ``box`` (1): both hands in front at box width (holding a box).
+  - ``one_hand_left`` (2) / ``one_hand_right`` (3): one hand in front.
+
+  The episode starts with the arms already at a pose of its mode (written to the
+  simulation), and every ``resampling_time_range`` a new pose of the same mode is
+  reached with a smooth (smoothstep) transition of ``transition_time_range``.
+  Poses come from a library of collision-free poses built at start-up with
+  forward kinematics (see ``arm_poses``).
+
+  With probability ``static_episode_prob`` the pose never changes during the
+  episode (as on the robot, where the arm command is the pose left by the
+  teleoperation controller when switching to walking).
+
+  The mode can be preset for the next episode with ``preset_episode_modes``
+  (e.g. by a payload event, which runs before the command reset), otherwise it
+  is sampled from ``mode_probs``.
+  """
+
+  MODES = ("free", "box", "one_hand_left", "one_hand_right")
+  cfg: ArmPoseCommandCfg
+
+  def __init__(self, cfg: ArmPoseCommandCfg, env: ManagerBasedRlEnv):
+    super().__init__(cfg, env)
+    self.robot: Entity = env.scene[cfg.entity_name]
+    names = cfg.library.left_joint_names + cfg.library.right_joint_names
+    joint_ids, _ = self.robot.find_joints(names, preserve_order=True)
+    self.joint_ids = torch.tensor(joint_ids, device=self.device, dtype=torch.long)
+    self.joint_names = names
+
+    lib = self._build_library(cfg)
+    poses, sizes = [], []
+    for mode in self.MODES:
+      poses.append(torch.tensor(lib[mode], device=self.device, dtype=torch.float))
+      sizes.append(len(lib[mode]))
+    self._library = torch.cat(poses)
+    self._sizes = torch.tensor(sizes, device=self.device)
+    self._offsets = torch.cumsum(self._sizes, 0) - self._sizes
+    self.mirror_signs = lib["mirror_signs"]
+
+    n, j = self.num_envs, len(names)
+    self._mode_probs = torch.tensor(
+      [cfg.mode_probs[m] for m in self.MODES], device=self.device, dtype=torch.float
+    )
+    self.mode = torch.zeros(n, dtype=torch.long, device=self.device)
+    self._preset = torch.zeros(n, dtype=torch.bool, device=self.device)
+    self._start = torch.zeros(n, j, device=self.device)
+    self._goal = torch.zeros(n, j, device=self.device)
+    self._t = torch.zeros(n, device=self.device)
+    self._duration = torch.ones(n, device=self.device)
+    self._command = torch.zeros(n, j, device=self.device)
+    self.metrics["arm_pose_error"] = torch.zeros(n, device=self.device)
+
+  def _build_library(self, cfg: ArmPoseCommandCfg) -> dict[str, np.ndarray]:
+    # Robot-only model (the spec has collision excludes against the terrain).
+    spec = self.robot.spec.copy()
+    for exclude in list(spec.excludes):
+      if "terrain" in (exclude.bodyname1, exclude.bodyname2):
+        spec.delete(exclude)
+    model = spec.compile()
+    default = self.robot.data.default_joint_pos[0].cpu().numpy()
+    default_q = dict(zip(self.robot.joint_names, default.tolist(), strict=True))
+    return build_arm_pose_library(model, cfg.library, default_q, seed=cfg.seed)
+
+  @property
+  def command(self) -> torch.Tensor:
+    return self._command
+
+  def sample_modes(self, count: int) -> torch.Tensor:
+    return torch.multinomial(self._mode_probs, count, replacement=True)
+
+  def preset_episode_modes(self, env_ids: torch.Tensor) -> torch.Tensor:
+    """Sample the mode of the next episode of ``env_ids`` now and return it."""
+    self.mode[env_ids] = self.sample_modes(len(env_ids))
+    self._preset[env_ids] = True
+    return self.mode[env_ids]
+
+  def _sample_poses(self, modes: torch.Tensor) -> torch.Tensor:
+    rand = torch.rand(len(modes), device=self.device)
+    idx = self._offsets[modes] + (rand * self._sizes[modes]).long()
+    return self._library[idx]
+
+  def _resample_command(self, env_ids: torch.Tensor) -> None:
+    starting = self.command_counter[env_ids] == 0
+    new_ids = env_ids[starting & ~self._preset[env_ids]]
+    if len(new_ids) > 0:
+      self.mode[new_ids] = self.sample_modes(len(new_ids))
+    self._preset[env_ids] = False
+
+    goal = self._sample_poses(self.mode[env_ids])
+    self._start[env_ids] = torch.where(starting[:, None], goal, self._command[env_ids])
+    self._goal[env_ids] = goal
+    self._t[env_ids] = 0.0
+    duration = torch.empty(len(env_ids), device=self.device).uniform_(
+      *self.cfg.transition_time_range
+    )
+    self._duration[env_ids] = torch.where(starting, 1e-6, duration)
+
+    start_ids = env_ids[starting]
+    if len(start_ids) > 0:
+      static = (
+        torch.rand(len(start_ids), device=self.device) < self.cfg.static_episode_prob
+      )
+      self.time_left[start_ids[static]] = float("inf")
+      # The episode starts with the arms already at the commanded pose.
+      self._command[start_ids] = goal[starting]
+      self.robot.write_joint_position_to_sim(
+        goal[starting], joint_ids=self.joint_ids, env_ids=start_ids
+      )
+      self.robot.write_joint_velocity_to_sim(
+        torch.zeros_like(goal[starting]), joint_ids=self.joint_ids, env_ids=start_ids
+      )
+
+  def _update_command(self, env_ids: torch.Tensor | None) -> None:
+    ids = slice(None) if env_ids is None else env_ids
+    if env_ids is None:
+      self._t += self._env.step_dt
+    alpha = torch.clamp(self._t[ids] / self._duration[ids], 0.0, 1.0)
+    alpha = alpha * alpha * (3.0 - 2.0 * alpha)  # Smoothstep.
+    start, goal = self._start[ids], self._goal[ids]
+    self._command[ids] = start + alpha[:, None] * (goal - start)
+
+  def _update_metrics(self) -> None:
+    q = self.robot.data.joint_pos[:, self.joint_ids]
+    error = torch.abs(q - self._command).mean(dim=1)
+    self.metrics["arm_pose_error"] = error
+
+
+def _kangaroo_grippers_library() -> ArmPoseLibraryCfg:
+  return ArmPoseLibraryCfg(
+    left_joint_names=tuple(f"arm_left_{i}_joint" for i in range(1, 8)),
+    right_joint_names=tuple(f"arm_right_{i}_joint" for i in range(1, 8)),
+    left_grasp_bodies=(
+      "gripper_left_fingertip_left_link",
+      "gripper_left_fingertip_right_link",
+    ),
+    right_grasp_bodies=(
+      "gripper_right_fingertip_left_link",
+      "gripper_right_fingertip_right_link",
+    ),
+  )
+
+
+@dataclass(kw_only=True)
+class ArmPoseCommandCfg(CommandTermCfg):
+  """Configuration of :class:`ArmPoseCommand`."""
+
+  entity_name: str = "robot"
+  resampling_time_range: tuple[float, float] = (4.0, 8.0)
+  """Time between two arm poses of the episode."""
+  transition_time_range: tuple[float, float] = (1.0, 2.5)
+  """Duration of the smooth move from one pose to the next."""
+  static_episode_prob: float = 0.0
+  """Probability that the arm pose stays the same for the whole episode."""
+  mode_probs: dict[str, float] = field(
+    default_factory=lambda: {
+      "free": 0.2,
+      "box": 0.4,
+      "one_hand_left": 0.2,
+      "one_hand_right": 0.2,
+    }
+  )
+  library: ArmPoseLibraryCfg = field(default_factory=_kangaroo_grippers_library)
+  seed: int = 0
+  """Seed of the pose library (the same library for every run)."""
+
+  def __post_init__(self) -> None:
+    if not 0.0 <= self.static_episode_prob <= 1.0:
+      raise ValueError("static_episode_prob must be in [0, 1].")
+    if set(self.mode_probs) != set(ArmPoseCommand.MODES):
+      raise ValueError(f"mode_probs must have the keys {ArmPoseCommand.MODES}.")
+    if any(p < 0 for p in self.mode_probs.values()) or not sum(
+      self.mode_probs.values()
+    ):
+      raise ValueError("mode_probs must be non-negative and not all zero.")
+
+  def build(self, env: ManagerBasedRlEnv) -> ArmPoseCommand:
+    return ArmPoseCommand(self, env)

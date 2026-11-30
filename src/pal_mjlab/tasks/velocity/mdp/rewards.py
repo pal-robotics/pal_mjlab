@@ -550,6 +550,52 @@ def track_linear_velocity_speed_scaled(
   return torch.exp(-(xy_error + z_error) / sigma**2)
 
 
+class track_linear_velocity_filtered:
+  """Precise planar velocity tracking on a stride-averaged base velocity.
+
+  ``exp(-|cmd_xy - v_avg_xy|^2 / sigma^2)`` with ``sigma = max(std, std_per_mps *
+  |cmd_xy|)`` and ``v_avg`` an exponential moving average of the body-frame base
+  velocity with time constant ``time_constant``. Meant as a narrow kernel next to
+  the instantaneous tracking term: averaging over about a stride keeps the
+  natural within-stride speed oscillation of walking out of the error, so a
+  narrow kernel rewards the right mean speed (e.g. 0.1 vs 0 m/s) instead of a
+  shuffling gait. The average restarts from the current velocity on reset.
+  """
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    self._asset: Entity = env.scene[
+      cfg.params.get("asset_cfg", _DEFAULT_ASSET_CFG).name
+    ]
+    self._avg = torch.zeros(env.num_envs, 2, device=env.device)
+    self._fresh = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    self._fresh[slice(None) if env_ids is None else env_ids] = True
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    std: float,
+    std_per_mps: float,
+    command_name: str,
+    time_constant: float = 0.5,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  ) -> torch.Tensor:
+    del asset_cfg  # Resolved in __init__.
+    command = env.command_manager.get_command(command_name)
+    assert command is not None, f"Command '{command_name}' not found."
+    vel = self._asset.data.root_link_lin_vel_b[:, :2]
+    alpha = min(1.0, env.step_dt / time_constant)
+    blended = self._avg + alpha * (vel - self._avg)
+    self._avg = torch.where(self._fresh[:, None], vel, blended)
+    self._fresh[:] = False
+    error = torch.sum(torch.square(command[:, :2] - self._avg), dim=1)
+    log = env.extras.setdefault("log", {})
+    log["Metrics/lin_vel_avg_error_mean"] = error.sqrt().mean().item()
+    sigma = _speed_scaled_std(command, std, std_per_mps)
+    return torch.exp(-error / sigma**2)
+
+
 def track_angular_velocity_speed_scaled(
   env: ManagerBasedRlEnv,
   std: float,
@@ -892,3 +938,34 @@ class arm_swing_progress_gated(arm_swing):
     return reward * forward_progress_gate(
       env, kwargs["command_name"], gate_start_speed, gate_full_speed
     )
+
+
+def arm_pose_tracking(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  std: float,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """``exp(-sum_j (q_j - q_cmd_j)^2 / std^2)`` over the joints of an arm command.
+
+  A sum (not a mean) so that a few joints sagging under a payload still count,
+  e.g. with std 0.2 two joints 0.05 rad off give 0.88.
+  """
+  term = env.command_manager.get_term(command_name)
+  asset: Entity = env.scene[asset_cfg.name]
+  q = asset.data.joint_pos[:, term.joint_ids]  # type: ignore[attr-defined]
+  error = torch.sum(torch.square(q - term.command), dim=1)
+  return torch.exp(-error / std**2)
+
+
+def action_rate_after_reset(env: ManagerBasedRlEnv, duration: float) -> torch.Tensor:
+  """``action_rate_l2`` only during the first ``duration`` seconds of an episode.
+
+  With the previous action initialized to the one holding the current pose, it
+  penalizes jumps of the joint targets right after a controller switch.
+  """
+  rate = torch.sum(
+    torch.square(env.action_manager.action - env.action_manager.prev_action), dim=1
+  )
+  early = env.episode_length_buf.float() * env.step_dt <= duration
+  return rate * early
