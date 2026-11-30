@@ -70,6 +70,10 @@ def run_play(task_id: str, cfg: PlayConfig):
   # Disable terminations if requested (useful for viewing motions).
   if cfg.no_terminations:
     env_cfg.terminations = {}
+    # A SuperMimic task names its failure terms (used in training only): none are left.
+    imagination = getattr(env_cfg, "imagination", None)
+    if imagination is not None:
+      imagination.failure_terms = ()
     print("[INFO]: Terminations disabled")
 
   # Check if this is a tracking task by checking for motion command.
