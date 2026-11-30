@@ -29,12 +29,17 @@ TASK = "Mjlab-SuperMimic-Flat-Pal-Kangaroo-Grippers"
 
 
 VELOCITY_TASK = "Mjlab-SuperMimic-Velocity-Flat-Pal-Kangaroo"
+WBC_TASKS = (
+  "Mjlab-SuperMimic-WBC-Flat-Pal-Kangaroo",
+  "Mjlab-SuperMimic-WBC-Flat-Pal-Kangaroo-Grippers",
+)
 
 
 def test_registered_task():
-  assert sorted(t for t in list_tasks() if "SuperMimic" in t) == sorted([TASK, VELOCITY_TASK])
-  assert load_runner_cls(TASK) is SuperMimicRunner
-  assert load_runner_cls(VELOCITY_TASK) is SuperMimicRunner
+  tasks = [TASK, VELOCITY_TASK, *WBC_TASKS]
+  assert sorted(t for t in list_tasks() if "SuperMimic" in t) == sorted(tasks)
+  for task in tasks:
+    assert load_runner_cls(task) is SuperMimicRunner
 
 
 def test_train_cli_overrides():
