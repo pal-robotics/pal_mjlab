@@ -12,21 +12,23 @@ What SuperMimic needs changes:
     imagination computes them as the env does;
   - an episode ends at its clip's end (``motion_end``): no teleport to a new clip;
   - the goal is noise-free (imagination encodes it once per step);
-  - wider reward kernels: the narrow PPO ones give a gradient method no slope to follow
-    at an untrained policy's errors (see the rewards below);
+  - reward kernels sized for a gradient method (see the rewards below), with a fine
+    body-position kernel so a single body far off (a hand) still costs;
+  - gentler starts early in training: the reset noise ramps from half to its full range
+    (``reset_noise`` curriculum);
   - no pushes (the world model cannot foresee them);
   - ``self_collisions`` from the collision capsules' FK instead of a contact sensor (a
     predicted state has no contacts); the grippers' finger meshes are left out;
-  - no ``angular_momentum`` (weight 0 in WBC) or ``survival``; no reward curriculum
-    (imagination reads fixed weights):
-    ``motion_body_pos`` keeps WBC's configured weight;
+  - no ``angular_momentum`` or ``survival``; no reward curriculum (imagination reads fixed
+    weights);
   - the critic sees the heading state, the goal, the sim context ξ, the root-pose error
-    and the time left (the privileged inputs of the SuperMimic motion task).
+    and the time left.
 """
 
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.action_manager import ActionTermCfg
 from mjlab.managers.command_manager import CommandTermCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
@@ -117,7 +119,7 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
     "goal": ObservationGroupCfg(
       terms=goal_terms, concatenate_terms=True, enable_corruption=False
     ),
-    # One frame, as WBC's actor (SuperMimic needs the history length set).
+    # One frame (SuperMimic needs the history length set).
     "proprio": ObservationGroupCfg(
       terms=proprio_terms,
       concatenate_terms=True,
@@ -206,44 +208,46 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
   }
 
   ##
-  # Rewards: WBC's terms and weights; the kernels widened for a gradient method.
-  #
-  # exp(-e / std²) is flat far from its target: the policy's gradient there is ~0, which
-  # the velocity task met (a std-0.5 kernel gave no pull toward the command at a standing
-  # robot's errors). Its slope peaks at an error of std / √2, so each std is set to about
-  # the error of an untrained policy. Body and root tracking: the SuperMimic paper's stds
-  # (Table A.2); the WBC-only terms widened by the same ~3x. WBC's (PPO) stds in comments.
+  # Rewards. exp(-e / std²) is flat far from its target, where the policy gets no gradient;
+  # its slope peaks at an error of std / √2, so each std is about the error the policy
+  # must still correct.
   ##
 
   rewards: dict[str, RewardTermCfg] = {
     "motion_global_root_pos": RewardTermCfg(
-      func=mdp.motion_global_root_pos_exp, weight=0.5, params={"std": 0.5}  # WBC; the paper: 0.3
+      func=mdp.motion_global_root_pos_exp, weight=0.5, params={"std": 0.5}
     ),
     "motion_global_root_ori": RewardTermCfg(
       func=mdp.motion_global_root_ori_exp, weight=1.0, params={"std": 0.4}
     ),
     "motion_body_pos": RewardTermCfg(
-      func=mdp.motion_body_pos_exp, weight=1.5, params={"std": 0.3}  # WBC 0.15
+      func=mdp.motion_body_pos_exp, weight=1.5, params={"std": 0.3}
+    ),
+    # A narrow kernel next to the wide one: the wide one averages the bodies and barely
+    # notices one far off (a hand 0.25 m off, the others at 5 cm: 0.88), yet that hand ends
+    # the episode (ee_body_pos); this one gives 0.61 there.
+    "motion_body_pos_fine": RewardTermCfg(
+      func=mdp.motion_body_pos_exp, weight=1.0, params={"std": 0.15}
     ),
     "motion_body_ori": RewardTermCfg(
       func=mdp.motion_body_ori_exp, weight=1.0, params={"std": 0.4}
     ),
     "motion_body_lin_vel": RewardTermCfg(
-      func=mdp.motion_body_lin_vel_exp, weight=1.0, params={"std": 1.0}  # WBC 0.3
+      func=mdp.motion_body_lin_vel_exp, weight=1.0, params={"std": 1.0}
     ),
     "motion_body_ang_vel": RewardTermCfg(
-      func=mdp.motion_body_ang_vel_exp, weight=1.0, params={"std": 3.14}  # WBC 1.0
+      func=mdp.motion_body_ang_vel_exp, weight=1.0, params={"std": 1.6}
     ),
     "motion_root_lin_vel_b": RewardTermCfg(
-      func=mdp.motion_root_lin_vel_b_exp, weight=1.0, params={"std": 0.3}  # WBC 0.1
+      func=mdp.motion_root_lin_vel_b_exp, weight=1.0, params={"std": 0.3}
     ),
     "motion_root_ang_vel_b": RewardTermCfg(
-      func=mdp.motion_root_ang_vel_b_exp, weight=1.0, params={"std": 0.6}  # WBC 0.2
+      func=mdp.motion_root_ang_vel_b_exp, weight=1.0, params={"std": 0.6}
     ),
     "motion_joint_pos": RewardTermCfg(
       func=mdp.motion_joint_pos_exp,
       weight=1.0,
-      # Summed over ~28 joints: 0.2 rad each is an error of 1.1 (WBC std 0.5).
+      # Summed over ~28 joints: 0.2 rad each is an error of 1.1.
       params={"std": 1.0, "asset_cfg": SceneEntityCfg("robot")},  # Set per robot.
     ),
     "motion_joint_vel": RewardTermCfg(
@@ -284,6 +288,18 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
   }
 
   ##
+  # Curriculum
+  ##
+
+  # 50k env steps: 20k SuperMimic iterations (2.5 env steps each).
+  curriculum: dict[str, CurriculumTermCfg] = {
+    "reset_noise": CurriculumTermCfg(
+      func=mdp.reset_noise_ramp,
+      params={"command_name": "motion", "start_scale": 0.5, "ramp_steps": 2_000},
+    ),
+  }
+
+  ##
   # SuperMimic: what it reads from the env (bodies, sites, ξ set per robot)
   ##
 
@@ -314,6 +330,7 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
     events=events,
     rewards=rewards,
     terminations=terminations,
+    curriculum=curriculum,
     viewer=ViewerConfig(
       origin_type=ViewerConfig.OriginType.ASSET_BODY,
       entity_name="robot",

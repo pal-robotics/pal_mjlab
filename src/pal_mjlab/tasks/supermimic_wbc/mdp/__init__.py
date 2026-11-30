@@ -7,6 +7,7 @@ from pal_mjlab.tasks.supermimic_velocity.mdp.rewards import (  # noqa: F401
 )
 
 from .commands import *  # noqa: F401, F403
+from .curriculums import *  # noqa: F401, F403
 from .observations import *  # noqa: F401, F403
 from .rewards import *  # noqa: F401, F403
 from .self_collision import *  # noqa: F401, F403

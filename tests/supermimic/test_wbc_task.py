@@ -156,12 +156,12 @@ def test_train_launches(tmp_path, monkeypatch):
 
 def test_the_critic_is_bounded_by_the_largest_return():
   """A target critic, and values bounded by the rewards' largest return: the positive
-  weights (9.5 per step) x dt 0.02 over 1 / (1 - 0.99) steps."""
+  weights (10.5 per step) x dt 0.02 over 1 / (1 - 0.99) steps."""
   from mjlab.tasks.registry import load_rl_cfg
 
   critic = load_rl_cfg(TASK).algorithm.critic
   assert critic.target_update > 0.0
-  assert critic.max_return == pytest.approx(9.5 * 0.02 / (1.0 - 0.99))
+  assert critic.max_return == pytest.approx(10.5 * 0.02 / (1.0 - 0.99))
 
 
 def test_self_collisions_match_mujoco():
@@ -223,3 +223,22 @@ def test_self_collisions_match_mujoco():
   assert sensor > 50, "the rollout must cover self-contacts"
   assert geometric == both, "a geometric contact the sensor does not see"
   assert both >= 0.7 * sensor  # the rest: finger meshes against the thighs
+
+
+def test_reset_noise_ramps_from_half_to_full(env):
+  """The reset_noise curriculum: half the configured ranges at env step 0, full ones after
+  ramp_steps."""
+  cmd = env.command_manager.get_term("motion")
+  term = env.curriculum_manager.get_term_cfg("reset_noise")
+  full = term.func._velocity["x"]
+  steps = env.common_step_counter
+  try:
+    env.common_step_counter = 0
+    env.curriculum_manager.compute()
+    assert cmd.cfg.velocity_range["x"] == pytest.approx((0.5 * full[0], 0.5 * full[1]))
+    env.common_step_counter = term.params["ramp_steps"]
+    env.curriculum_manager.compute()
+    assert cmd.cfg.velocity_range["x"] == pytest.approx(full)
+    assert cmd.cfg.pose_range["yaw"] == pytest.approx(term.func._pose["yaw"])
+  finally:
+    env.common_step_counter = steps

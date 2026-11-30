@@ -18,7 +18,7 @@ clip, the target frame (global index into the library), whether the env follows 
 The reference at a command state comes from the library's root and joint trajectories
 (the CSV data) through ``TorchKinematics`` on the scene's model: plain tensor code, so the
 imagination step stays compilable. Its CoP-vs-CoM distance, which needs every body's mass,
-is computed once per library frame at start-up with the WBC retargeting pipeline.
+is computed once per library frame at start-up, with the same FK in large chunks.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
 import torch
-from mjlab.utils.lab_api.math import quat_apply_inverse
+from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
 
 from pal_mjlab.rl.supermimic.command_model import CommandState
 from pal_mjlab.tasks.supermimic.mdp.tracking import (
@@ -200,24 +200,42 @@ class WbcMotionCommand(OnlineMotionCommand):
   @torch.no_grad()
   def _compute_cop_vs_com(self) -> torch.Tensor:
     """(N, 1) the WBC task's ``ref_CoP_vs_CoM`` at every library frame: the planar
-    distance from the whole-body CoM to the midpoint of ``cop_body_names``, from the WBC
-    retargeting pipeline (one batched forward per chunk of frames)."""
+    distance from the whole-body CoM to the midpoint of ``cop_body_names``.
+
+    The CoM is every robot body's centre of mass weighted by its mass (the model's, before
+    randomization), as the WBC pipeline's subtree CoM, from FK in large chunks: the cost
+    does not depend on the number of envs (play runs with one)."""
     names = self.cfg.cop_body_names
     if not names:
       raise ValueError("cop_body_names: set the feet bodies (per robot).")
-    missing = [n for n in names if n not in self.cfg.body_names]
+    model = self._env.sim.mj_model
+    ids = [int(i) for i in self.robot.indexing.body_ids]
+    bodies = [model.body(i).name for i in ids]
+    prefix = f"{self.cfg.entity_name}/"
+    missing = [n for n in names if prefix + n not in bodies]
     if missing:
-      raise ValueError(f"cop_body_names {missing} are not in body_names.")
-    feet = [self.cfg.body_names.index(n) for n in names]
-    source = self.motion.source
-    total = source.motion_csv.joint_pos.shape[0]
-    chunk = 16 * source.batch_size
+      raise ValueError(f"cop_body_names {missing} are not bodies of the robot.")
+    feet = [bodies.index(prefix + n) for n in names]
+    fk = TorchKinematics(
+      model, bodies, joint_names=[prefix + n for n in self.robot.joint_names],
+      device=self.device,
+    )
+    mass = torch.tensor(model.body_mass[ids], dtype=torch.float32, device=self.device)
+    ipos = torch.tensor(model.body_ipos[ids], dtype=torch.float32, device=self.device)
+    weight = (mass / mass.sum())[None, :, None]
+    lib = self.motion.source.motion_csv
+    total = lib.joint_pos.shape[0]
+    chunk = 1 << 16
     out = torch.empty(total, 1, device=self.device)
     for start in range(0, total, chunk):
       frames = torch.arange(start, min(start + chunk, total), device=self.device)
-      ref = source.retarget(frames)
-      cop = ref["body_pos_w"][:, feet, :2].mean(dim=1)
-      out[frames] = torch.norm(ref["com_w"][:, :2] - cop, dim=-1, keepdim=True)
+      root_pos, root_quat = self.root_at(frames)
+      qpos = torch.cat([root_pos, root_quat, lib.joint_pos[frames].float()], dim=-1)
+      kin = fk.forward(qpos, torch.zeros(len(frames), qpos.shape[1] - 1, device=self.device))
+      com_bodies = kin.body_pos + quat_apply(kin.body_quat, ipos.expand_as(kin.body_pos))
+      com = (com_bodies * weight).sum(dim=1)
+      cop = kin.body_pos[:, feet, :2].mean(dim=1)
+      out[frames] = torch.norm(com[:, :2] - cop, dim=-1, keepdim=True)
     return out
 
   # Episodes end at the clip's end ---------------------------------------------------

@@ -252,6 +252,7 @@ def _kangaroo_wbc_env_cfg(
     cfg.observations["proprio"].enable_corruption = False
     motion_cmd.pose_range = {}
     motion_cmd.velocity_range = {}
+    cfg.curriculum.pop("reset_noise", None)
     motion_cmd.sampling_mode = "start"
     motion_cmd.rel_fixed_command = 0.0
 

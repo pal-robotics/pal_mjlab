@@ -5,7 +5,7 @@ from pal_mjlab.rl.supermimic.names import SuperMimicEnvCfg
 from pal_mjlab.rl.supermimic.supermimic import CriticUpdateCfg, PolicyUpdateCfg, SuperMimicCfg
 
 TARGET_CRITIC_UPDATE = 0.05
-"""Polyak rate of the target critic the λ-returns bootstrap from (the velocity task's)."""
+"""Polyak rate of the target critic the λ-returns bootstrap from."""
 
 
 def max_return(env_cfg: SuperMimicEnvCfg, gamma: float) -> float:
@@ -24,9 +24,8 @@ def max_return(env_cfg: SuperMimicEnvCfg, gamma: float) -> float:
 def pal_kangaroo_supermimic_wbc_runner_cfg(
   env_cfg: SuperMimicEnvCfg,
 ) -> SuperMimicRunnerCfg:
-  """The paper's hyperparameters (the defaults of ``rl/supermimic``), with the velocity
-  task's critic fix: a target critic and the values bounded by the largest return.
-  Without them, the velocity task's critic inflated its own bootstrapped targets."""
+  """The defaults of ``rl/supermimic``, with a target critic and the values bounded by the
+  largest return, so the critic cannot inflate its own bootstrapped targets."""
   policy = PolicyUpdateCfg()
   return SuperMimicRunnerCfg(
     experiment_name="kangaroo_supermimic_wbc",

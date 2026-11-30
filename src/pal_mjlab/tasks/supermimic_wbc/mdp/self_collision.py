@@ -1,11 +1,10 @@
 """Self-collisions from geometry, as a single definition (``@imaginable``).
 
-The WBC task penalizes the self-contacts a contact sensor finds; a predicted state has no
-contacts. As the velocity task made its knee-ground contact geometric
-(``links_touch_ground``), the contacts here come from FK: the distance between each pair
-of the robot's collision capsules that MuJoCo collides (the closest distance between their
-axis segments, minus their radii), smoothed into a contact probability. Exact for capsules;
-pairs with another geom type (e.g. the grippers' finger meshes) are left out.
+Self-contacts come from FK, not a contact sensor (a predicted state has no contacts): the
+distance between each pair of the robot's collision capsules that MuJoCo collides (the
+closest distance between their axis segments, minus their radii), smoothed into a contact
+probability. Exact for capsules; pairs with another geom type (e.g. the grippers' finger
+meshes) are left out.
 """
 
 from __future__ import annotations
