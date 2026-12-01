@@ -59,11 +59,18 @@ __all__ = [
   "soft_landing",
 ]
 
-FOOT_CONTACT = {"contact_height": 0.0002, "contact_width": 0.0002}
+FOOT_CONTACT = {"contact_height": 0.003, "contact_width": 0.001}
 """The contact proxy's parameters (m): a foot whose lowest sole point is this high above
 the terrain is half in contact; the transition's width. The sensor reports contact exactly
 when that point is at or below the terrain (median -0.8 mm): a 0 threshold agrees with it
-100% on a walking policy."""
+100% on a walking policy.
+
+The proxy is wider than the sensor's edge because imagination evaluates it on predicted
+states: the world model's sole height is off by 0.2 / 0.5 mm (median, 1 / 8 steps; p90
+0.7 / 1.6 mm), which with the earlier 0.2 / 0.2 mm made imagined stance contacts close to
+coin flips (mean |proxy(predicted) - proxy(real)| 0.04). At 3 / 1 mm: 0.007-0.011, while
+staying close to the sensor (mean |proxy - sensor| 0.037 vs 0.029; stance feet 0.98 in
+contact vs 0.96). Measured on the better_upright_2 checkpoint's policy, 2048 windows."""
 
 FOOT_SOLES = {"left_foot": ("leg_left_foot_link",), "right_foot": ("leg_right_foot_link",)}
 """Each foot site's sole: the bodies whose collision capsules touch the ground."""
