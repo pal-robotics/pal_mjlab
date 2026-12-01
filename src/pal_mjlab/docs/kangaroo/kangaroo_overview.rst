@@ -30,7 +30,7 @@ The tasks explored here focus mainly on:
 
 
 Each registered task pairs an objective (Velocity, Tracking, Reaching), a terrain
-type (Flat, Rough) and a model variant:
+type (Flat, Rough, Stairs) and a model variant:
 
 .. list-table::
    :header-rows: 1
@@ -64,11 +64,11 @@ type (Flat, Rough) and a model variant:
      - Velocity
      - Rough
      - Lower body
-   * - ``Mjlab-Tracking-Flat-Pal-Kangaroo``
-     - Tracking
-     - Flat
+   * - ``Mjlab-Velocity-Stairs-Pal-Kangaroo``
+     - Velocity
+     - Stairs
      - Simple
-   * - ``Mjlab-Tracking-Flat-Pal-Kangaroo-No-State-Estimation``
+   * - ``Mjlab-Tracking-Flat-Pal-Kangaroo``
      - Tracking
      - Flat
      - Simple
@@ -76,15 +76,7 @@ type (Flat, Rough) and a model variant:
      - Tracking
      - Flat
      - Hands
-   * - ``Mjlab-Tracking-Flat-Pal-Kangaroo-Hands-No-State-Estimation``
-     - Tracking
-     - Flat
-     - Hands
-   * - ``Mjlab-Tracking-Flat-Pal-Kangaroo_Lower_Body``
-     - Tracking
-     - Flat
-     - Lower body
-   * - ``Mjlab-Tracking-Flat-Pal-Kangaroo-Lower-Body-No-State-Estimation``
+   * - ``Mjlab-Tracking-Flat-Pal-Kangaroo-Lower-Body``
      - Tracking
      - Flat
      - Lower body
@@ -101,15 +93,9 @@ type (Flat, Rough) and a model variant:
      - Flat
      - Grippers
 
-The ``-No-State-Estimation`` tracking variants remove the observations that need
-a base state estimator on the real robot (``motion_anchor_pos_b``,
-``motion_anchor_ori_b`` and ``base_lin_vel``) from the actor.
-
-.. note::
-
-   The lower-body tracking task ID uses underscores
-   (``Kangaroo_Lower_Body``), unlike the other task IDs. Use it exactly as
-   written.
+The tracking tasks do not need a base state estimator on the real robot: the
+actor does not observe ``motion_anchor_pos_b``, ``motion_anchor_ori_b`` or
+``base_lin_vel`` (the critic still does).
 
 The full list of tasks can be checked anytime with:
 

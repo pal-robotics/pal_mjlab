@@ -84,6 +84,5 @@ joints (femur and knee on each leg).
     - leg_right_femur_joint *(revolute)*
 
 This model is used by the ``Mjlab-Velocity-Flat-Pal-Kangaroo-Hands``,
-``Mjlab-Tracking-Flat-Pal-Kangaroo-Hands``,
-``Mjlab-Tracking-Flat-Pal-Kangaroo-Hands-No-State-Estimation`` and
+``Mjlab-Tracking-Flat-Pal-Kangaroo-Hands`` and
 ``Mjlab-Reaching-Flat-Pal-Kangaroo-Hands`` tasks.

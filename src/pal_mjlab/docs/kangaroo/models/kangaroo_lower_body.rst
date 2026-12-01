@@ -57,5 +57,4 @@ legs and pelvis for balance:
 
 - ``Mjlab-Velocity-Flat-Pal-Kangaroo-Lower-Body``
 - ``Mjlab-Velocity-Rough-Pal-Kangaroo-Lower-Body``
-- ``Mjlab-Tracking-Flat-Pal-Kangaroo_Lower_Body``
-- ``Mjlab-Tracking-Flat-Pal-Kangaroo-Lower-Body-No-State-Estimation``
+- ``Mjlab-Tracking-Flat-Pal-Kangaroo-Lower-Body``
