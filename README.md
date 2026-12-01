@@ -6,6 +6,7 @@
 
 This repository showcases the implementation of [PAL Robotics](https://pal-robotics.com/)' robots in [mjlab](https://github.com/mujocolab/mjlab).
 Watch [Kangaroo](https://youtu.be/ky1aEw12mwM?si=q5eQ18HJBSvtY3Sc) walking outdoor with a locomotion policy trained in pal_mjlab.
+Watch [Kangaroo walking on sand](https://www.youtube.com/watch?v=AjB5C-pAr6s), an unseen terrain, with a policy trained in pal_mjlab.
 ![Project banner](static/pal_mjlab_viser.png)
 
 ## What is mjlab?

@@ -15,6 +15,17 @@ Watch Kangaroo walking outdoor with a locomotion policy trained in ``pal_mjlab``
              allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
    </div>
 
+Watch Kangaroo walking on sand, an unseen terrain, with a policy trained in ``pal_mjlab``:
+
+.. raw:: html
+
+   <div style="position:relative;width:100%;aspect-ratio:16/9;margin-bottom:1em;">
+     <iframe src="https://www.youtube-nocookie.com/embed/AjB5C-pAr6s"
+             title="Kangaroo walking on sand" style="position:absolute;inset:0;width:100%;height:100%;border:0;"
+             referrerpolicy="strict-origin-when-cross-origin"
+             allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>
+   </div>
+
 .. toctree::
    :maxdepth: 1
    :caption: Getting Started
