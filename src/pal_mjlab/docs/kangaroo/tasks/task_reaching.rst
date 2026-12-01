@@ -29,9 +29,9 @@ Observations
 ------------
 
 **Actor:** ``joint_pos``, ``joint_vel``, ``actions``, ``pose_command_left``,
-``pose_command_right``, ``base_ang_vel``, ``base_lin_acc``, ``twist_command``.
+``pose_command_right``, ``base_ang_vel``, ``twist_command``.
 
-**Critic:** the actor terms plus ``foot_air_time``, ``foot_contact`` and
+**Critic:** the actor terms plus ``base_lin_acc``, ``foot_air_time``, ``foot_contact`` and
 ``foot_contact_forces``.
 
 

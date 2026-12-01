@@ -57,6 +57,9 @@ lower-body variant, the joint and action dimensions shrink accordingly.
 | imu_projected_gravity              |    (3,)   |
 +------------------------------------+-----------+
 
+The lower-body variants (``-Lower-Body``) also add ``base_lin_acc`` (3,) to the
+actor.
+
 **Critic :**
 
 +-------------------------------------+------------+

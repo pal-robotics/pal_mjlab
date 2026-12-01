@@ -34,12 +34,6 @@ Here is the list of observations used for motion imitation training :
 +====================================+===========+
 | command                            |   (52,)   |
 +------------------------------------+-----------+
-| motion_anchor_pos_b                |   (3,)    |
-+------------------------------------+-----------+
-| motion_anchor_ori_b                |   (6,)    |
-+------------------------------------+-----------+
-| base_lin_vel                       |   (3,)    |
-+------------------------------------+-----------+
 | base_ang_vel                       |   (3,)    |
 +------------------------------------+-----------+
 | joint_pos                          |   (26,)   |
@@ -50,12 +44,10 @@ Here is the list of observations used for motion imitation training :
 +------------------------------------+-----------+
 | imu_projected_gravity              |   (3,)    |
 +------------------------------------+-----------+
-| base_lin_acc                       |   (3,)    |
-+------------------------------------+-----------+
 
-The ``-No-State-Estimation`` variants drop ``motion_anchor_pos_b``,
-``motion_anchor_ori_b`` and ``base_lin_vel`` from the actor, since these
-require a base state estimator on the real robot.
+The actor does not observe ``motion_anchor_pos_b``, ``motion_anchor_ori_b``
+or ``base_lin_vel``, so the policy runs without a base state estimator on the
+real robot.
 
 **Critic :**
 
