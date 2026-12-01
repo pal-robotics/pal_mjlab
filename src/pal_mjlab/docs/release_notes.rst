@@ -21,6 +21,14 @@ The changes below have landed on ``main`` since the ``v1.0.0`` tag
 New Features & Tasks
 ^^^^^^^^^^^^^^^^^^^^^
 
+- **New tracking task for the Kangaroo grippers model.** Adds
+  ``Mjlab-Tracking-Flat-Pal-Kangaroo-Grippers``, the simple tracking task on
+  the model with 7-DoF arms. It tracks every link that an actuated joint
+  moves, so that each joint is pinned by the pose of its own link (with the
+  4-DoF bodies alone, the wrist has two joint solutions for one hand pose),
+  and the end-effector termination checks the last arm links.
+  (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)
+
 - **Reworked collisions meshes in kangaroo grippers.** ``kangaroo_grippers.xml``
   now has collisions meshes in the grippers and the wrist. Collisions between
   consecutive bodies are properly excluded. Additionally, the forearm collisions
