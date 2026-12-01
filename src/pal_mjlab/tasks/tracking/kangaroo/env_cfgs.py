@@ -1,5 +1,7 @@
 """PAL Robotics Kangaroo Flat terrain tracking configuration."""
 
+from dataclasses import fields
+
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
@@ -25,6 +27,7 @@ from pal_mjlab.robots import (
   get_kangaroo_hands_robot_cfg,
   get_kangaroo_robot_cfg,
 )
+from pal_mjlab.tasks.tracking.mdp import RampedJointPositionActionCfg
 from pal_mjlab.tasks.velocity import mdp
 
 
@@ -244,10 +247,15 @@ def pal_kangaroo_grippers_flat_tracking_env_cfg(
   # mjlab's default of 250 per world (up to 329 seen with real motions).
   cfg.sim.njmax = 1024
 
-  joint_pos_action = cfg.actions["joint_pos"]
-  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  # Its targets can ramp as pal_policy_controller's do (target_ramp, off by default).
+  base_action = cfg.actions["joint_pos"]
+  assert isinstance(base_action, JointPositionActionCfg)
+  joint_pos_action = RampedJointPositionActionCfg(
+    **{f.name: getattr(base_action, f.name) for f in fields(base_action) if f.init}
+  )
   joint_pos_action.scale = KANGAROO_GRIPPERS_ACTION_SCALE
   joint_pos_action.actuator_names = KANGAROO_GRIPPERS_ACTUATOR_NAMES
+  cfg.actions["joint_pos"] = joint_pos_action
 
   assert cfg.commands is not None
   motion_cmd = cfg.commands["motion"]
