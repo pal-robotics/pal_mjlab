@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.utils.lab_api.string import resolve_matching_names_values
 from mjlab.utils.lab_api.math import quat_apply_inverse
 
 from pal_mjlab.rl.supermimic.imagination import Batch, imaginable
@@ -34,6 +35,7 @@ __all__ = [
   "motion_root_ang_vel_b_exp",
   "motion_joint_pos_exp",
   "motion_joint_vel_exp",
+  "motion_joint_pos_l2",
 ]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
@@ -134,19 +136,57 @@ def _joints(b: Batch, asset_cfg: SceneEntityCfg) -> tuple[torch.Tensor, list[int
   return idx, ids
 
 
+def _joint_stds(b: Batch, asset_cfg: SceneEntityCfg, std: float | dict[str, float]):
+  """Each of ``asset_cfg``'s joints' std, in the state's order: one for all, or by joint
+  name regex (every joint must match exactly one)."""
+  if not isinstance(std, dict):
+    return std
+
+  def resolve() -> torch.Tensor:
+    names = [b.spec.joint_names[c] for c in b.spec.joint_cols(asset_cfg.joint_ids)]
+    _, matched, values = resolve_matching_names_values(data=std, list_of_strings=names)
+    if len(matched) != len(names):
+      missing = sorted(set(names) - set(matched))
+      raise ValueError(f"No std for the joints {missing} (std: {std})")
+    return torch.tensor(values, device=b.state.device)
+
+  return b.spec.cached(("joint_stds", str(asset_cfg.joint_ids), str(std)), resolve)
+
+
+def _joint_errors(b: Batch, std, asset_cfg: SceneEntityCfg, field: str) -> torch.Tensor:
+  """Each joint's squared error over its std², ``(ref - q)² / std²``."""
+  idx, ids = _joints(b, asset_cfg)
+  if field == "pos":
+    ref, actual = reference(b).joint_pos[:, ids], b.qpos[:, 7:][:, idx]
+  else:
+    ref, actual = reference(b).joint_vel[:, ids], b.qvel[:, 6:][:, idx]
+  return (ref - actual).square() / _joint_stds(b, asset_cfg, std) ** 2
+
+
+# The joint kernels are a mean of per-joint kernels, mean_j exp(-e_j² / std_j²), not one
+# kernel of the summed error: that one is a product of the joints' kernels, so a joint far
+# off scaled down every other joint's gradient, and it went flat at ~0.3 rad RMS. Per joint
+# stds put the leg length joints (m) and the hinges (rad) on their own scales.
+
+
 @imaginable
 def motion_joint_pos_exp(
-  b: Batch, std: float, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
+  b: Batch, std: float | dict[str, float], asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
 ) -> torch.Tensor:
-  idx, ids = _joints(b, asset_cfg)
-  error = (reference(b).joint_pos[:, ids] - b.qpos[:, 7:][:, idx]).square().sum(-1)
-  return _exp(error, std)
+  return torch.exp(-_joint_errors(b, std, asset_cfg, "pos")).mean(-1)
 
 
 @imaginable
 def motion_joint_vel_exp(
-  b: Batch, std: float, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
+  b: Batch, std: float | dict[str, float], asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
 ) -> torch.Tensor:
-  idx, ids = _joints(b, asset_cfg)
-  error = (reference(b).joint_vel[:, ids] - b.qvel[:, 6:][:, idx]).square().sum(-1)
-  return _exp(error, std)
+  return torch.exp(-_joint_errors(b, std, asset_cfg, "vel")).mean(-1)
+
+
+@imaginable
+def motion_joint_pos_l2(
+  b: Batch, std: float | dict[str, float], asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
+) -> torch.Tensor:
+  """``motion_joint_pos_exp``'s exponent, mean_j (e_j² / std_j²), as a penalty: its
+  gradient grows with the error, where the kernel's has faded."""
+  return _joint_errors(b, std, asset_cfg, "pos").mean(-1)

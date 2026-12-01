@@ -244,17 +244,23 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
     "motion_root_ang_vel_b": RewardTermCfg(
       func=mdp.motion_root_ang_vel_b_exp, weight=1.0, params={"std": 0.6}
     ),
+    # Means of per-joint kernels (``mdp/rewards.py``), each joint's std by name (set per
+    # robot): one std here would mix the leg length joints (m) with the hinges (rad).
     "motion_joint_pos": RewardTermCfg(
       func=mdp.motion_joint_pos_exp,
       weight=1.0,
-      # Summed over ~28 joints: 0.2 rad each is an error of 1.1.
-      params={"std": 1.0, "asset_cfg": SceneEntityCfg("robot")},  # Set per robot.
+      params={"std": 0.2, "asset_cfg": SceneEntityCfg("robot")},  # Set per robot.
+    ),
+    # Pulls a joint back from far off, where its kernel is flat.
+    "motion_joint_pos_l2": RewardTermCfg(
+      func=mdp.motion_joint_pos_l2,
+      weight=-0.1,
+      params={"std": 0.2, "asset_cfg": SceneEntityCfg("robot")},  # Set per robot.
     ),
     "motion_joint_vel": RewardTermCfg(
       func=mdp.motion_joint_vel_exp,
       weight=0.5,
-      # Summed over ~28 joints: 1 rad/s each is an error of 28 (WBC std 2.0).
-      params={"std": 5.0, "asset_cfg": SceneEntityCfg("robot")},  # Set per robot.
+      params={"std": 1.5, "asset_cfg": SceneEntityCfg("robot")},  # Set per robot.
     ),
     "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-1e-1),
     # Geometric (``mdp/self_collision.py``): the FK bodies must hold every collision

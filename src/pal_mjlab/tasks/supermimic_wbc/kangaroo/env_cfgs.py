@@ -118,6 +118,22 @@ JOINT_ARMATURE = {
 }
 
 
+# Joint tracking stds (rad, rad/s; m, m/s for the leg length joints): about the error the
+# policy must still correct, where each joint's kernel is steepest (std / sqrt 2). Tighter
+# on the legs and pelvis, which hold the robot up; the leg length joint's 3 cm is ~5% of
+# its range, as 0.15 rad of a hip's.
+JOINT_POS_STD = {
+  r"leg_.*_length_joint": 0.03,
+  r"leg_.*_[1-5]_joint|pelvis_.*": 0.15,
+  r"arm_.*|gripper_.*": 0.25,
+}
+JOINT_VEL_STD = {
+  r"leg_.*_length_joint": 0.2,
+  r"leg_.*_[1-5]_joint|pelvis_.*": 1.0,
+  r"arm_.*|gripper_.*": 1.5,
+}
+
+
 def _joint_dr(func, ranges: dict) -> EventTermCfg:
   return EventTermCfg(
     mode="startup",
@@ -201,8 +217,11 @@ def _kangaroo_wbc_env_cfg(
   proprio["imu_projected_gravity"].params["site"] = IMU_SITE
   proprio["joint_pos"].params["asset_cfg"] = actuated
   proprio["joint_vel"].params["asset_cfg"] = actuated
-  for name in ("joint_limit", "motion_joint_pos", "motion_joint_vel"):
+  for name in ("joint_limit", "motion_joint_pos", "motion_joint_pos_l2", "motion_joint_vel"):
     cfg.rewards[name].params["asset_cfg"] = actuated
+  for name in ("motion_joint_pos", "motion_joint_pos_l2"):
+    cfg.rewards[name].params["std"] = dict(JOINT_POS_STD)
+  cfg.rewards["motion_joint_vel"].params["std"] = dict(JOINT_VEL_STD)
   cfg.rewards["convex_hull_joint_limits_hip"] = _convex_hull(
     "hipXY", ("2", "3"), HIP_XY_CONVEX_HULL_POINTS
   )
