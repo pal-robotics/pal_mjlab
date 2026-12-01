@@ -285,6 +285,9 @@ Breaking Changes
 
 Documentation & CI
 ^^^^^^^^^^^^^^^^^^
+- Added a video of Kangaroo walking on sand, an unseen terrain, to the
+  README and the documentation front page.
+  (`#143 <https://github.com/pal-robotics/pal_mjlab/pull/143>`_)
 - The documentation is now published to GitHub Pages at
   https://pal-robotics.github.io/pal_mjlab/ by a new ``Docs`` workflow. The
   workflow builds the docs on pull requests, treating warnings as errors,
