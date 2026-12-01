@@ -8,7 +8,8 @@ would compute with what the env computed:
   reward/<term>     each weighted reward term (as the reward manager weighed it) vs its
                     single definition on the step's resulting state rebuilt as a
                     prediction (from the heading state and pose), with the action and the
-                    command state the step targeted
+                    command state the step targeted; envs a push event kicked after the
+                    step are left out (the env scored the state before the kick)
   obs/<group>/<term>  each observation term (noise-free) vs its single definition on the
                     same rebuilt state with the advanced command state
   command/advance   ``advance(c_t)`` vs the command state after the step (envs not reset)
@@ -31,6 +32,7 @@ import torch
 from .command_model import command_model_of
 from .imagination import batch_source, imagined_fn, memory_init, reward_memory, term_memory
 from .names import imagination_cfg
+from .terms import pushed_envs
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -46,6 +48,9 @@ class ContractReport:
   resets: int = 0
   resampled: int = 0
   """Env steps left out because the env resampled the command (``resampled_commands``)."""
+  pushed: int = 0
+  """Env steps left out of the reward checks because a push event kicked the robot
+  after the step (``ImaginationCfg.push_event``)."""
   """Episodes that ended during the rollout (the checks covered resets)."""
 
   def worst(self, prefix: str = "") -> tuple[str, float]:
@@ -116,9 +121,13 @@ def check_contract(
     action = action_std * torch.randn(
       env.num_envs, env.action_manager.total_action_dim, device=env.device, generator=gen
     )
+    pushed_envs(env)  # clear: only this step's pushes count
     _, _, terminated, truncated, _ = env.step(action)
     after = source.sim()  # the resulting state, advanced command state
     ended = terminated | truncated
+    # Push events run after the env scored the step: the state it scored had no kick.
+    unpushed = ~pushed_envs(env)
+    report.pushed += int((~unpushed).sum())
 
     # Rewards: the resulting state as a prediction, the step's action, its target.
     scored = source.imagined(
@@ -130,7 +139,7 @@ def check_contract(
         value = fn(scored, **cfg.params)
       else:
         value, _ = fn(scored, term_memory(memory, name), **cfg.params)
-      report._add(f"reward/{name}", value * cfg.weight - rm._step_reward[:, i])
+      report._add(f"reward/{name}", (value * cfg.weight - rm._step_reward[:, i])[unpushed])
     # Failures with a single definition: the imagined probability vs the env's verdict.
     for name, (fn, cfg) in failures.items():
       imagined = fn(scored, **cfg.params) > 0.5
