@@ -73,6 +73,23 @@ def state_to_qpos_qvel(
   return qpos, qvel
 
 
+def push_state(state: torch.Tensor, pose: torch.Tensor, kick_w: torch.Tensor) -> torch.Tensor:
+  """``state`` after a root-velocity kick ``kick_w`` (B, 6): linear then angular velocity
+  added in the world frame, as mjlab's ``push_by_setting_velocity``. The state holds both
+  in the root frame (the angular one as MuJoCo's free-joint qvel), so the kick is rotated
+  by the root orientation: the world yaw of ``pose`` composed with the state's tilt.
+  Differentiable in ``state`` (an identity plus a rotation of a constant)."""
+  tilt = quat_from_matrix(matrix_from_rot6d(state[:, 1:7]))
+  half = 0.5 * pose[:, 2:3]
+  zero = torch.zeros_like(half)
+  quat = quat_mul(torch.cat([torch.cos(half), zero, zero, torch.sin(half)], dim=-1), tilt)
+  dv = quat_apply_inverse(quat, kick_w[:, :3])
+  dw = quat_apply_inverse(quat, kick_w[:, 3:])
+  return torch.cat(
+    [state[:, :7], state[:, 7:10] + dv, state[:, 10:13] + dw, state[:, 13:]], dim=-1
+  )
+
+
 def wrap_angle(a: torch.Tensor) -> torch.Tensor:
   return torch.atan2(torch.sin(a), torch.cos(a))
 

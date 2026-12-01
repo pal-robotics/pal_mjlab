@@ -105,6 +105,28 @@ class AnalyticHeads:
         self.failures[name] = (fn, cfg_t.params)
     self.all_failures_analytic = len(self.failures) == len(names.failure_terms)
 
+    # Pushes (``ImaginationCfg.push_event``): the env's kicks, at its mean rate.
+    self.push_rate = 0.0
+    """Probability that an imagined step ends with a push (0: no pushes)."""
+    self.push_low = self.push_high = torch.zeros(6, device=self.device)
+    """World-frame kick bounds: linear x, y, z then angular x, y, z (mjlab's order)."""
+    event = cfg.events.get(names.push_event) if names.push_event else None
+    if event is not None:
+      from .terms import recording_push  # noqa: PLC0415 (terms imports imagination)
+
+      if event.func is not recording_push:
+        raise ValueError(
+          f"Push event {names.push_event!r} must use terms.recording_push, so that the "
+          "world model is not fitted on the pushed transitions."
+        )
+      lo_s, hi_s = event.interval_range_s
+      self.push_rate = env.step_dt / (0.5 * (lo_s + hi_s))
+      ranges = event.params["velocity_range"]
+      keys = ("x", "y", "z", "roll", "pitch", "yaw")
+      bounds = [ranges.get(k, (0.0, 0.0)) for k in keys]
+      self.push_low = torch.tensor([b[0] for b in bounds], device=self.device)
+      self.push_high = torch.tensor([b[1] for b in bounds], device=self.device)
+
 
   def _group_terms(self, env: ManagerBasedRlEnv, group_name: str, noisy: bool = False) -> dict:
     """``{term: (single definition, resolved params)}`` of an observation group, raising
@@ -170,6 +192,18 @@ class AnalyticHeads:
       u = torch.rand(shape, device=self.device, generator=generator)
       out[name] = lo + (hi - lo) * u
     return out
+
+  def sample_push(
+    self, batch: int, generator: torch.Generator | None = None
+  ) -> torch.Tensor:
+    """(batch, 6) world-frame root-velocity kicks for one imagined step: uniform in the
+    push event's ranges with probability ``push_rate``, else zero (``state.push_state``).
+    Without pushes: zeros, and no random numbers drawn."""
+    if self.push_rate == 0.0:
+      return torch.zeros(batch, 6, device=self.device)
+    u = torch.rand(batch, 7, device=self.device, generator=generator)
+    kick = self.push_low + (self.push_high - self.push_low) * u[:, :6]
+    return kick * (u[:, 6:] < self.push_rate)
 
   def flatten_history(self, history: dict[str, torch.Tensor]) -> torch.Tensor:
     """(B, h, dim) per term -> the env's flat layout: per-term history, oldest first."""

@@ -7,11 +7,17 @@ other tasks keep mjlab's.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import torch
+from mjlab.envs.mdp.events import push_by_setting_velocity
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse
 
 from .imagination import Batch, imaginable
+
+if TYPE_CHECKING:
+  from mjlab.envs import ManagerBasedRlEnv
 
 __all__ = [
   "action_rate_l2",
@@ -20,11 +26,42 @@ __all__ = [
   "joint_pos_rel",
   "joint_vel_rel",
   "last_action",
+  "pushed_envs",
+  "recording_push",
   "site_ang_vel",
   "site_projected_gravity",
 ]
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
+
+_PUSHED = "_supermimic_pushed"
+"""Env attribute: the envs ``recording_push`` pushed since ``pushed_envs`` last read it."""
+
+
+def recording_push(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  velocity_range: dict[str, tuple[float, float]],
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> None:
+  """mjlab's ``push_by_setting_velocity``, recording which envs it pushed, so that the
+  collector can mark their transitions (``ImaginationCfg.push_event``)."""
+  push_by_setting_velocity(env, env_ids, velocity_range, asset_cfg)
+  pushed = getattr(env, _PUSHED, None)
+  if pushed is None:
+    pushed = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    setattr(env, _PUSHED, pushed)
+  pushed[slice(None) if env_ids is None else env_ids] = True
+
+
+def pushed_envs(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(num_envs,) the envs ``recording_push`` pushed since the last call; clears them."""
+  pushed = getattr(env, _PUSHED, None)
+  if pushed is None:
+    return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+  out = pushed.clone()
+  pushed.zero_()
+  return out
 
 
 @imaginable

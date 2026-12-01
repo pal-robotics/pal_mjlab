@@ -6,8 +6,10 @@ terminations are its own. What SuperMimic needs changes (``rl/supermimic/ROADMAP
 M5 v1):
 
 - the env config is a ``SuperMimicEnvCfg`` (``imagination``) and does not auto-reset;
-- heading control is off (the yaw rate is commanded directly) and pushes are removed (the
-  world model cannot foresee them yet);
+- heading control is off (the yaw rate is commanded directly);
+- the pushes stay (``push_robot``, recorded by ``terms.recording_push``): imagination applies
+  the same kicks at the same rate, and the world model is not fitted on the pushed
+  transitions;
 - the observation groups are the policy's goal (the command), its proprioception (the
   PPO actor's terms and noise) and the critic's input (heading state, command, ξ);
 - every reward term is a single definition (``mdp/rewards.py``, the PPO terms' formulas
@@ -91,8 +93,11 @@ def pal_kangaroo_flat_supermimic_env_cfg(play: bool = False) -> SuperMimicEnvCfg
   fields["ranges"] = dataclasses.replace(twist.ranges, heading=None)
   cfg.commands["twist"] = mdp.SuperMimicVelocityCommandCfg(**fields)
 
-  # -- Events: no pushes; SuperMimic resets finished episodes itself.
-  cfg.events.pop("push_robot", None)
+  # -- Events: the pushes, recorded (play mode has none); SuperMimic resets finished
+  # episodes itself.
+  push = cfg.events.get("push_robot")
+  if push is not None:
+    cfg.events["push_robot"] = dataclasses.replace(push, func=sm_terms.recording_push)
   cfg.auto_reset = play
 
   # -- Metrics: the PPO config's torque metric asks for every joint's actuator, and the
@@ -272,6 +277,7 @@ def pal_kangaroo_flat_supermimic_env_cfg(play: bool = False) -> SuperMimicEnvCfg
     bodies=(TORSO, *KNEE_LINKAGE, *mdp.FOOT_SOLE_BODIES),
     sites=("imu", *FEET),
     passive_joints=kangaroo_passive_leg_joints,
+    push_event="push_robot",
     context=ObservationTermCfg(
       func=mdp.velocity_context,
       params={

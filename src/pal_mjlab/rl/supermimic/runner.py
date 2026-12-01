@@ -50,6 +50,7 @@ from .heads import AnalyticHeads
 from .names import ImaginationCfg, critic_group, imagination_cfg
 from .replay import ReplayBuffer
 from .state import heading_pose, heading_state, pose_delta
+from .terms import pushed_envs
 from .supermimic import (
   CriticUpdateCfg,
   PolicyUpdateCfg,
@@ -151,8 +152,12 @@ class SimCollector:
       "command": self.command_model.state(),
       "memory": reward_memory(env),  # before the step: what its rewards start from
     }
+    pushed_envs(env)  # clear: only this step's pushes mark its transitions
     _, reward, terminated, truncated, _ = env.step(action)
     t["next_state"], t["next_pose"] = self.state()  # terminal state where done
+    # The env's interval push events run after the physics step, so next_state holds
+    # their kick: the transition is not the dynamics' (``ImaginationCfg.push_event``).
+    t["pushed"] = pushed_envs(env)
     tm = env.termination_manager
     failure = tm.get_term(self._failure_terms[0]).clone()
     for name in self._failure_terms[1:]:
@@ -349,14 +354,18 @@ class SuperMimicRunner:
     )
     t, obs = self.collector.step(action + noise)
     wm = alg.world_model
-    wm.update_normalization(
-      t["state"], t["action"], t["context"], t["next_state"],
-      pose_delta(t["pose"], t["next_pose"]),
-    )  # fmt: skip
+    keep = ~t["pushed"]  # the world model is not fitted on kicks
+    if keep.any():
+      wm.update_normalization(
+        t["state"][keep], t["action"][keep], t["context"][keep], t["next_state"][keep],
+        pose_delta(t["pose"][keep], t["next_pose"][keep]),
+      )  # fmt: skip
     self.replay.add(
       t["state"], t["pose"], t["action"], t["context"], t["command"],
       t["failure"], t["done"], t["next_state"], t["next_pose"], t["memory"],
+      pushed=t["pushed"],
     )  # fmt: skip
+    self._record({"pushed_fraction": t["pushed"].float().mean()}, "Step")
 
     self._episode_return += t["reward"]
     self._episode_length += 1

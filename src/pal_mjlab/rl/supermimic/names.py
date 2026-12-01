@@ -54,6 +54,12 @@ class ImaginationCfg:
   context: ObservationTermCfg | None = None
   """The sim context ξ: the domain-randomization parameters the world model and critic
   see. None: no context."""
+  push_event: str | None = None
+  """Interval event that pushes the robot, with ``terms.recording_push`` as its function.
+  Imagination applies the same kicks (its ``velocity_range``) at the same mean rate (its
+  ``interval_range_s``), and the world model is not fitted on the pushed transitions
+  (a kick cannot be predicted from the state and action). None, or an event missing from
+  the env (play mode): no pushes."""
   passive_joints: Annotated[Callable | None, tyro.conf.Suppress] = None
   """The robot's closed chain: ``f(joint_pos, joint_vel) -> {name: (pos, vel)}`` for the
   passive joints, from the state's joints (dicts of (B,) tensors by joint name). With

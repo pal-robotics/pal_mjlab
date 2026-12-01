@@ -14,7 +14,8 @@ class ReplayBuffer:
 
   A row is a state. A transition row also holds the executed (noisy) action, the
   command state c it was scored against (``CommandModel.state``: opaque tensors, stored as
-  given) and its failure label, and leads to the next row. When an episode ends, its terminal state is written as an extra row
+  given), its failure label and whether a push event kicked the robot at its end, and
+  leads to the next row. When an episode ends, its terminal state is written as an extra row
   without an action, so the next row starts the new episode. A k-step window is then k
   consecutive transition rows plus the row after them, and never spans two episodes.
   """
@@ -37,6 +38,7 @@ class ReplayBuffer:
     self.command: dict[str, torch.Tensor] = {}  # c's columns, allocated by the first add
     self.memory: dict[str, torch.Tensor] = {}  # stateful reward terms' memory, likewise
     self.failure = torch.zeros(c, e, dtype=torch.bool, device=device)
+    self.pushed = torch.zeros(c, e, dtype=torch.bool, device=device)
     self.has_action = torch.zeros(c, e, dtype=torch.bool, device=device)
     self.count = torch.zeros(e, dtype=torch.long, device=device)  # rows written
     self._envs = torch.arange(e, device=device)
@@ -84,17 +86,21 @@ class ReplayBuffer:
     next_state: torch.Tensor,
     next_pose: torch.Tensor,
     memory: dict[str, torch.Tensor] | None = None,
+    pushed: torch.Tensor | None = None,
   ) -> None:
     """One env step of all envs; ``next_*`` is only stored where the episode ended (its
     row keeps the transition's command state and memory). ``memory``: the stateful
-    reward terms' memory before the step (``imagination.reward_memory``)."""
+    reward terms' memory before the step (``imagination.reward_memory``); ``pushed``:
+    the envs a push event kicked at the end of the step (none if None)."""
     memory = memory or {}
+    if pushed is None:
+      pushed = torch.zeros_like(done, dtype=torch.bool)
     self._check_columns("command", command)
     self._check_columns("memory", memory)
     columns = {"command": command, "memory": memory}
     self._write(
       self._envs, columns, state=state, pose=pose, action=action, context=context,
-      failure=failure, has_action=torch.ones_like(done),
+      failure=failure, pushed=pushed, has_action=torch.ones_like(done),
     )  # fmt: skip
     ids = done.nonzero().squeeze(-1)
     if len(ids):
@@ -103,6 +109,7 @@ class ReplayBuffer:
         ids, at, state=next_state[ids],
         pose=next_pose[ids], context=context[ids],
         failure=torch.zeros_like(ids, dtype=torch.bool),
+        pushed=torch.zeros_like(ids, dtype=torch.bool),
         has_action=torch.zeros_like(ids, dtype=torch.bool),
       )  # fmt: skip
 
@@ -134,7 +141,8 @@ class ReplayBuffer:
   def sample_windows(
     self, n: int, k: int, generator: torch.Generator | None = None
   ) -> dict[str, torch.Tensor]:
-    """n random k-step windows inside episodes (Eq. 1); ``command``: c of each of the k
+    """n random k-step windows inside episodes (Eq. 1), with no pushed transition (a
+    kick cannot be predicted from the state and action); ``command``: c of each of the k
     transitions, (n, k, ...) per tensor."""
     envs, rows = [], []
     for _ in range(100):
@@ -142,7 +150,8 @@ class ReplayBuffer:
         break
       e, r = self._sample_rows(2 * n, 0, k, generator)
       steps = r[:, None] + torch.arange(k, device=self.device)
-      ok = self.has_action[self._rows(e, steps)].all(-1)
+      at = self._rows(e, steps)
+      ok = (self.has_action[at] & ~self.pushed[at]).all(-1)
       envs.append(e[ok])
       rows.append(r[ok])
     e, r = torch.cat(envs)[:n], torch.cat(rows)[:n]

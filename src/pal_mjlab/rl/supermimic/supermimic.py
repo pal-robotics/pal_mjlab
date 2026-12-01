@@ -29,6 +29,7 @@ from .models import EncoderDecoderModel
 from .replay import ReplayBuffer
 from .world_model import WorldModel, WorldModelCfg, window_loss
 from .heads import AnalyticHeads
+from .state import push_state
 
 
 @dataclass
@@ -117,17 +118,26 @@ def make_step(heads: AnalyticHeads, command_model: CommandModel):
   the sensor noise η (sampled outside) is added; the world model's termination head gives
   the failure probability, against the command's termination reference. As in the env,
   rewards see the command state the step targeted, observations the advanced one.
+
+  A push (``kick``, sampled outside; zero for most rows) is added to ŝ_{t+1}'s root
+  velocity, as the env's interval push event does after the physics step: the next
+  observation and the world model's next step see it, and the policy's gradient flows
+  through it unchanged (``state.push_state``). The env scores the step before its push
+  events; here the step's rewards see the kick already (one step per push; the analytic
+  failures read no velocity), which saves a second forward kinematics per step. The
+  learned termination head is evaluated on the unpushed state, as the env's.
   """
 
-  def step(world_model, actor, b, history, memory, noise):
+  def step(world_model, actor, b, history, memory, noise, kick):
     """``b``: the batch of ŝ_t, its last two actions and its (advanced) command state;
-    ``memory``: the stateful reward terms' memory before the step."""
+    ``memory``: the stateful reward terms' memory before the step; ``kick``: (B, 6)."""
     goal = heads.goal(b)
     x = heads.critic_input(b)
     action = actor.act(torch.cat([goal, heads.flatten_history(history)], dim=-1))
     s_next, p_next = world_model.step(b.state, b.pose, action, b.context)
+    s_pushed = push_state(s_next, p_next, kick) if heads.push_rate > 0 else s_next
     # Rewards: the resulting state, its action and the command state the step targeted.
-    scored = heads.source.imagined(s_next, p_next, b.c, action, b.action, b.context)
+    scored = heads.source.imagined(s_pushed, p_next, b.c, action, b.action, b.context)
     terms, memory = heads.reward_terms(scored, memory)
     logit = world_model.termination_logit(s_next, command_model.termination_ref(b.c))
     # Observations (and the next step's goal and critic input): the advanced command state.
@@ -193,9 +203,10 @@ def imagine(
   out = {k: [] for k in ("reward", "cont", "alive", "end", "head", "input")}
   for t in range(cfg.horizon):
     noise = heads.sample_noise(b, generator)
+    kick = heads.sample_push(b, generator)
     end = command_model.done(batch.c).float()
     x, batch, terms, head, history, memory = step(
-      world_model, actor, batch, history, memory, noise
+      world_model, actor, batch, history, memory, noise, kick
     )
     reward = sum(terms.values())
     objective = objective + gamma**t * survival * reward

@@ -232,6 +232,11 @@ its config:
      - For a closed kinematic chain, a function giving the passive joints from the
        actuated ones, so the FK covers the bodies they move (the Kangaroo's knee
        linkage: ``kangaroo_passive_leg_joints``).
+   * - ``push_event``
+     - Interval event that pushes the robot, with ``terms.recording_push`` as its
+       function. Imagination applies the same root-velocity kicks at the same mean rate,
+       and the world model is not fitted on the pushed transitions (a kick cannot be
+       predicted from the state and action). None: no pushes.
 
 The robot must have a floating base and joint-position actions. The state is
 heading-invariant: root height, tilt, root velocities in the root frame, and the action
@@ -521,7 +526,8 @@ The Kangaroo velocity task
 PPO flat velocity task of the base Kangaroo (:ref:`Kangaroo task_velocity`), converted as
 described above:
 
-- heading control off, pushes removed (the world model cannot foresee them);
+- heading control off; the PPO pushes kept (``push_event``): applied in imagination too,
+  and left out of the world model's fit;
 - goal = the velocity command; proprioception = the PPO actor's terms with their noise
   (the IMU from the IMU site's FK); critic = heading state, command and :math:`\xi`
   (foot friction, encoder offsets, torso CoM, joint friction, damping and armature);
