@@ -240,6 +240,9 @@ def pal_kangaroo_grippers_flat_tracking_env_cfg(
   # other Kangaroo tracking tasks, with 2.5x fewer physics steps.
   cfg.sim.mujoco.timestep = 0.005
   cfg.decimation = 4
+  # The knee linkage and the self collisions take more constraint rows than
+  # mjlab's default of 250 per world (up to 329 seen with real motions).
+  cfg.sim.njmax = 1024
 
   joint_pos_action = cfg.actions["joint_pos"]
   assert isinstance(joint_pos_action, JointPositionActionCfg)
