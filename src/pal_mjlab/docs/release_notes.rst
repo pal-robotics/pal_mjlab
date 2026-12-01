@@ -26,7 +26,8 @@ New Features & Tasks
   the model with 7-DoF arms. It tracks every link that an actuated joint
   moves, so that each joint is pinned by the pose of its own link (with the
   4-DoF bodies alone, the wrist has two joint solutions for one hand pose),
-  and the end-effector termination checks the last arm links.
+  and the end-effector termination checks the last arm links. Its physics
+  steps at 5 ms x 4, mjlab's tracking default, instead of 2 ms x 10.
   (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)
 
 - **Reworked collisions meshes in kangaroo grippers.** ``kangaroo_grippers.xml``

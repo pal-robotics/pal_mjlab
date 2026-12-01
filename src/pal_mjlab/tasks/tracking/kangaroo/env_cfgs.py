@@ -236,6 +236,10 @@ def pal_kangaroo_grippers_flat_tracking_env_cfg(
   )
 
   cfg.scene.entities = {"robot": get_kangaroo_grippers_robot_cfg()}
+  # mjlab's tracking default: the same 50 Hz policy as the 2 ms x 10 of the
+  # other Kangaroo tracking tasks, with 2.5x fewer physics steps.
+  cfg.sim.mujoco.timestep = 0.005
+  cfg.decimation = 4
 
   joint_pos_action = cfg.actions["joint_pos"]
   assert isinstance(joint_pos_action, JointPositionActionCfg)
