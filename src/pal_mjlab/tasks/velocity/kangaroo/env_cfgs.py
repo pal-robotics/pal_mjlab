@@ -806,8 +806,23 @@ def pal_kangaroo_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 def pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg(
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  cfg = pal_kangaroo_flat_env_cfg(play)
+  """Create PAL Robotics KANGAROO flat terrain config with a leg + pelvis policy.
 
+  The arms are driven by differential-IK hand position commands instead of the
+  policy.
+  """
+  return _leg_and_pelvis_control_only(pal_kangaroo_flat_env_cfg(play))
+
+
+def pal_kangaroo_leg_and_pelvis_control_only_rough_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Rough terrain counterpart of ``pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg``."""
+  return _leg_and_pelvis_control_only(pal_kangaroo_rough_env_cfg(play))
+
+
+def _leg_and_pelvis_control_only(cfg: ManagerBasedRlEnvCfg) -> ManagerBasedRlEnvCfg:
+  """Restrict the policy to leg + pelvis joints and drive the arms by IK commands."""
   actuated_joints = (
     REGEX_ALL_ACTUATED_LOWER_BODY_JOINTS_WITH_PELVIS  # Exclude all arm joints
   )
@@ -858,54 +873,55 @@ def pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg(
   cfg.actions["arm_left_action"] = mdp.PolicyIndependentDifferentialIKActionCfg(
     entity_name="robot",
     actuator_names=(r"arm_left_.*",),
-    frame_type= "site",
-    frame_name= "ee_left",
+    frame_type="site",
+    frame_name="ee_left",
     command_name="arm_left_command",
-    asset_cfg= SceneEntityCfg("robot"),
+    asset_cfg=SceneEntityCfg("robot"),
     orientation_weight=0.0,
-    use_relative_mode= False,
+    use_relative_mode=False,
   )
   cfg.actions["arm_right_action"] = mdp.PolicyIndependentDifferentialIKActionCfg(
     entity_name="robot",
     actuator_names=(r"arm_right_.*",),
-    frame_type= "site",
-    frame_name= "ee_right",
+    frame_type="site",
+    frame_name="ee_right",
     command_name="arm_right_command",
-    asset_cfg= SceneEntityCfg("robot"),
+    asset_cfg=SceneEntityCfg("robot"),
     orientation_weight=0.0,
-    use_relative_mode= False,
+    use_relative_mode=False,
   )
 
   cfg.commands["arm_left_command"] = mdp.UniformHandPositionCommandCfg(
     resampling_time_range=(5.0, 15.0),
-    ranges= mdp.UniformHandPositionCommandCfg.Ranges(
+    ranges=mdp.UniformHandPositionCommandCfg.Ranges(
       x=(0.3, 0.5),
       y=(-0.05, 0.2),
       z=(-0.2, 0.3),
     ),
-    base_position= (0.3, 0.3, -0.2)
+    base_position=(0.3, 0.3, -0.2),
   )
 
   cfg.commands["arm_right_command"] = mdp.UniformHandPositionCommandCfg(
     resampling_time_range=(5.0, 15.0),
-    ranges= mdp.UniformHandPositionCommandCfg.Ranges(
+    ranges=mdp.UniformHandPositionCommandCfg.Ranges(
       x=(0.3, 0.5),
       y=(-0.2, 0.05),
       z=(-0.2, 0.3),
     ),
-    base_position= (0.3, -0.3, -0.2)
-    )
+    base_position=(0.3, -0.3, -0.2),
+  )
 
   return cfg
 
-def pal_kangaroo_leg_control_only_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+
+def pal_kangaroo_leg_control_only_flat_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
   """Create PAL Robotics KANGAROO with grippers (7 DoF per arms) flat terrain velocity configuration."""
   cfg = pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg(play=play)
   cfg.scene.entities = {"robot": get_kangaroo_stiff_pelvis_robot_cfg()}
 
-  actuated_joints = (
-    REGEX_ALL_ACTUATED_LOWER_BODY_JOINTS  # Exclude all arm joints
-  )
+  actuated_joints = REGEX_ALL_ACTUATED_LOWER_BODY_JOINTS  # Exclude all arm joints
   cfg.rewards["pose"].params["asset_cfg"].joint_names = (actuated_joints,)
   cfg.rewards["pose"].params["std_standing"] = {actuated_joints: 0.05}
 
