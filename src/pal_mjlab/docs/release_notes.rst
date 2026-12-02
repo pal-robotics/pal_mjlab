@@ -32,6 +32,10 @@ New Features & Tasks
   targets as pal_policy_controller's target_ramp does (off by default).
   (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)
 
+- **Kangaroo tracking: less joint velocity noise.** The Kangaroo tracking tasks
+  observe the joint velocities with a noise of 0.05 instead of mjlab's 0.5.
+  (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)
+
 - **Reworked collisions meshes in kangaroo grippers.** ``kangaroo_grippers.xml``
   now has collisions meshes in the grippers and the wrist. Collisions between
   consecutive bodies are properly excluded. Additionally, the forearm collisions
