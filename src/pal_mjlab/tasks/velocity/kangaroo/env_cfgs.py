@@ -834,9 +834,9 @@ def pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg(
     func=mdp.reset_joints_by_offset,
     mode="reset",
     params={
-      "position_range": (-0.4, 0.4),
-      "velocity_range": (-1.0, 1.0),
-      "asset_cfg": SceneEntityCfg("robot", joint_names=(r"arm_.*",)),
+      "position_range": (-0.01, 0.2),
+      "velocity_range": (-0.05, 0.05),
+      "asset_cfg": SceneEntityCfg("robot", joint_names=(r"arm_.*4.*",)),
     },
   )
 
@@ -877,21 +877,21 @@ def pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg(
   )
 
   cfg.commands["arm_left_command"] = mdp.UniformHandPositionCommandCfg(
-    resampling_time_range=(1.0, 10.0),
+    resampling_time_range=(5.0, 15.0),
     ranges= mdp.UniformHandPositionCommandCfg.Ranges(
-      x=(-0.5, 0.5),
-      y=(-0.1, 0.5),
-      z=(0.0, 0.3),
+      x=(0.3, 0.5),
+      y=(-0.05, 0.2),
+      z=(-0.2, 0.3),
     ),
     base_position= (0.3, 0.3, -0.2)
   )
 
   cfg.commands["arm_right_command"] = mdp.UniformHandPositionCommandCfg(
-    resampling_time_range=(1.0, 10.0),
+    resampling_time_range=(5.0, 15.0),
     ranges= mdp.UniformHandPositionCommandCfg.Ranges(
-      x=(-0.5, 0.5),
-      y=(-0.5, 0.1),
-      z=(0.0, 0.3),
+      x=(0.3, 0.5),
+      y=(-0.2, 0.05),
+      z=(-0.2, 0.3),
     ),
     base_position= (0.3, -0.3, -0.2)
     )
@@ -921,12 +921,12 @@ def pal_kangaroo_leg_control_only_flat_env_cfg(play: bool = False) -> ManagerBas
   assert isinstance(joint_pos_action, JointPositionActionCfg)
   joint_pos_action.scale = KANGAROO_LOWER_BODY_NO_PELVIS_ACTION_SCALE
   joint_pos_action.actuator_names = KANGAROO_LOWER_BODY_NO_PELVIS_ACTUATOR_NAMES
-  
+
   cfg.events["reset_pelvis_1_joint"] = EventTermCfg(
     func=mdp.reset_static_joints_by_offset,
     mode="reset",
     params={
-      "position_range": (-0.05, 0.05),
+      "position_range": (-0.1, 0.1),
       "velocity_range": (0.0, 0.0),
       "asset_cfg": SceneEntityCfg("robot", joint_names=(r"pelvis_1.*",)),
     },
@@ -936,41 +936,11 @@ def pal_kangaroo_leg_control_only_flat_env_cfg(play: bool = False) -> ManagerBas
     func=mdp.reset_static_joints_by_offset,
     mode="reset",
     params={
-      "position_range": (-0.7, 0.7),
+      "position_range": (-1.0, 1.0),
       "velocity_range": (0.0, 0.0),
       "asset_cfg": SceneEntityCfg("robot", joint_names=(r"pelvis_2.*",)),
     },
   )
-
-  # HERE, CUSTOM ACTION FOR PELVIS 1 AND 2
-  # SHOULD BE AN OVERHAUL OF JointPositionAction, but with arbitrary resampling
-  # SHOULD OBVIOUSLY ALSO CHANGE THE METHODS FOR RESETING PELVIS JOINTS (NOT STATIC ANYMORE)
-
-  if play :
-    cfg.commands["arm_left_command"] = mdp.UniformHandPositionCommandCfg(
-      resampling_time_range=(1.0, 10.0),
-      ranges= mdp.UniformHandPositionCommandCfg.Ranges(
-        x=(-0.1, 0.5),
-        y=(-0.1, 0.5),
-        z=(0.0, 0.3),
-      ),
-      base_position= (0.3, 0.3, -0.2)
-    )
-  
-    cfg.commands["arm_right_command"] = mdp.UniformHandPositionCommandCfg(
-      resampling_time_range=(1.0, 10.0),
-      ranges= mdp.UniformHandPositionCommandCfg.Ranges(
-        x=(-0.1, 0.5),
-        y=(-0.5, 0.1),
-        z=(0.0, 0.3),
-      ),
-      base_position= (0.3, -0.3, -0.2)
-    )
-    twist_cmd = cfg.commands["twist"]
-    assert isinstance(twist_cmd, UniformVelocityCommandCfg)
-    twist_cmd.ranges.lin_vel_x = (0.0, 0.0)
-    twist_cmd.ranges.lin_vel_y = (0.0, 0.0)
-    twist_cmd.ranges.ang_vel_z = (0.0, 0.0)
 
   return cfg
 
