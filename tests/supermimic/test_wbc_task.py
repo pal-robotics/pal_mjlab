@@ -90,6 +90,18 @@ def test_held_poses_meet_the_contract_too():
     env.close()
 
 
+def test_the_export_names_the_tracked_joints(env):
+  """tracked_joint_names: the joints of the goal's ref_joint_pos / ref_joint_vel, in their
+  order (the upper body), as the robot needs them to build those terms."""
+  meta = env.command_manager.get_term("motion").export_metadata()
+  robot = env.scene["robot"]
+  for term in ("ref_joint_pos", "ref_joint_vel"):
+    ids = env.observation_manager.get_term_cfg("goal", term).params["asset_cfg"].joint_ids
+    assert meta["tracked_joint_names"] == [robot.joint_names[i] for i in ids]
+  assert all("leg" not in j for j in meta["tracked_joint_names"])
+  assert meta["tracked_joint_names"][:2] == ["pelvis_1_joint", "pelvis_2_joint"]
+
+
 def test_the_goal_is_the_wbc_command(env):
   """The goal terms give what the WBC command's own properties give at the target frame
   (root trajectory and joints from the CSV, CoP vs CoM from the WBC pipeline)."""

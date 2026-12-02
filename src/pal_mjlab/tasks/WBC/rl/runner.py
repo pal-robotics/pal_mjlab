@@ -13,6 +13,11 @@ from mjlab.rl.exporter_utils import (
 from mjlab.rl.runner import MjlabOnPolicyRunner
 from mjlab.tasks.tracking.mdp import MotionCommand
 
+from pal_mjlab.tasks.WBC.mdp.export_metadata import tracked_joint_names
+
+# The observation group the exported policy reads (its "obs" input).
+ACTOR_GROUP = "actor"
+
 
 class WBCMotionTrackingOnPolicyRunner(MjlabOnPolicyRunner):
   env: RslRlVecEnvWrapper
@@ -68,6 +73,7 @@ class WBCMotionTrackingOnPolicyRunner(MjlabOnPolicyRunner):
           "anchor_body_name": motion_term.cfg.anchor_body_name,
           "body_names": list(motion_term.cfg.body_names),
           "tracked_body_names": list(motion_term.cfg.tracked_body_names),
+          "tracked_joint_names": tracked_joint_names(self.env.unwrapped, [ACTOR_GROUP]),
         }
       )
       attach_metadata_to_onnx(str(onnx_path), metadata)
