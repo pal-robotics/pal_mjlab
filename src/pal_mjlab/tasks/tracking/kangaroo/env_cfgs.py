@@ -157,6 +157,9 @@ def pal_kangaroo_flat_tracking_env_cfg(
 
   cfg.events["base_com"].params["asset_cfg"].body_names = ("pelvis_2_link",)
 
+  # The joint velocities are read with less noise than mjlab's 0.5.
+  cfg.observations["actor"].terms["joint_vel"].noise = Unoise(n_min=-0.05, n_max=0.05)
+
   cfg.terminations["ee_body_pos"].params["body_names"] = (
     "leg_left_5_link",
     "leg_right_5_link",
