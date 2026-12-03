@@ -8,6 +8,8 @@ everything else lives in ``wbc_env_cfg.py``. Kangaroo facts that shape the mappi
   - the IMU sits on the torso (``pelvis_2_link``), after the two waist joints.
 """
 
+import math
+
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.metrics_manager import MetricsTermCfg
@@ -147,6 +149,10 @@ JOINT_VEL_STD = {
   r"leg_.*_[1-5]_joint|pelvis_.*": 1.0,
   r"arm_.*|gripper_.*": 1.5,
 }
+
+# Grippers robot only: the last link of each arm, the one holding the gripper (0.76 kg).
+LINK_7_BODIES = ("arm_left_7_link", "arm_right_7_link")
+LINK_7_MASS_SCALE = (0.8, 1.2)
 
 
 def _joint_dr(func, ranges: dict) -> EventTermCfg:
@@ -314,5 +320,16 @@ def pal_kangaroo_grippers_flat_supermimic_wbc_env_cfg(
     GRIPPERS_BODY_NAMES, GRIPPERS_SELF_COLLISION_BODIES
   )
   cfg.metrics = _arm_metrics(range(1, 8))
+
+  # Mass of the hands, each arm's on its own. pseudo_inertia scales the inertia with it, by
+  # exp(2 alpha).
+  cfg.events["link_7_mass"] = EventTermCfg(
+    mode="startup",
+    func=mdp.dr.pseudo_inertia,
+    params={
+      "asset_cfg": SceneEntityCfg("robot", body_names=LINK_7_BODIES),
+      "alpha_range": tuple(0.5 * math.log(s) for s in LINK_7_MASS_SCALE),
+    },
+  )
 
   return cfg
