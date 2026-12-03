@@ -37,25 +37,40 @@ IMU_SITE = "imu"
 FEET_BODIES = ("leg_left_5_link", "leg_right_5_link")
 
 
-def _body_names(elbow: int) -> tuple[str, ...]:
-  """The WBC task's tracked bodies; the first one is the anchor. ``elbow``: the arm link
-  after the elbow (3 on the base Kangaroo, 4 with grippers)."""
-  return (
-    ANCHOR_BODY,
-    TORSO_BODY,
-    "leg_left_3_link",
-    "leg_left_4_link",
-    "leg_left_5_link",
-    "leg_right_3_link",
-    "leg_right_4_link",
-    "leg_right_5_link",
-    "arm_left_2_link",
-    f"arm_left_{elbow}_link",
-    "arm_left_tip_link",
-    "arm_right_2_link",
-    f"arm_right_{elbow}_link",
-    "arm_right_tip_link",
-  )
+# The WBC task's tracked bodies of the base Kangaroo (4-DoF arms); the first one is the anchor.
+BODY_NAMES = (
+  ANCHOR_BODY,
+  TORSO_BODY,
+  "leg_left_3_link",
+  "leg_left_4_link",
+  "leg_left_5_link",
+  "leg_right_3_link",
+  "leg_right_4_link",
+  "leg_right_5_link",
+  "arm_left_2_link",
+  "arm_left_3_link",
+  "arm_left_tip_link",
+  "arm_right_2_link",
+  "arm_right_3_link",
+  "arm_right_tip_link",
+)
+# With grippers (7-DoF arms): the link after the elbow is arm_*_4_link.
+GRIPPERS_BODY_NAMES = (
+  ANCHOR_BODY,
+  TORSO_BODY,
+  "leg_left_3_link",
+  "leg_left_4_link",
+  "leg_left_5_link",
+  "leg_right_3_link",
+  "leg_right_4_link",
+  "leg_right_5_link",
+  "arm_left_2_link",
+  "arm_left_4_link",
+  "arm_left_tip_link",
+  "arm_right_2_link",
+  "arm_right_4_link",
+  "arm_right_tip_link",
+)
 
 
 # The bodies of the collision capsules that can touch each other (``self_collisions``),
@@ -177,38 +192,40 @@ def _arm_metrics(joints: range) -> dict[str, MetricsTermCfg]:
   return metrics
 
 
-def _kangaroo_wbc_env_cfg(
-  robot_cfg,
-  action_scale: dict,
-  actuator_names: tuple[str, ...],
-  robot_type: str,
-  elbow: int,
-  num_arm_joints: int,
-  self_collision_bodies: tuple[str, ...],
-  play: bool,
-) -> SuperMimicEnvCfg:
+def _imagination_bodies(body_names, self_collision_bodies) -> tuple[str, ...]:
+  """FK bodies of the imagination: the command's (tracking, failures), then the
+  self-collision capsules'."""
+  return (*body_names, *(n for n in self_collision_bodies if n not in body_names))
+
+
+def _motion_cmd(cfg: SuperMimicEnvCfg) -> mdp.WbcMotionCommandCfg:
+  assert cfg.commands is not None
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, mdp.WbcMotionCommandCfg)
+  return motion_cmd
+
+
+def pal_kangaroo_flat_supermimic_wbc_env_cfg(play: bool = False) -> SuperMimicEnvCfg:
+  """PAL Kangaroo (4-DoF arms) flat-ground WBC, trained with SuperMimic."""
   cfg = make_wbc_env_cfg()
 
-  cfg.scene.entities = {"robot": robot_cfg}
+  cfg.scene.entities = {"robot": get_kangaroo_robot_cfg()}
   cfg.sim.mujoco.timestep = 0.002
   cfg.decimation = 10
   cfg.viewer.body_name = ANCHOR_BODY
 
   joint_pos_action = cfg.actions["joint_pos"]
   assert isinstance(joint_pos_action, JointPositionActionCfg)
-  joint_pos_action.scale = action_scale
-  joint_pos_action.actuator_names = actuator_names
+  joint_pos_action.scale = KANGAROO_ACTION_SCALE
+  joint_pos_action.actuator_names = KANGAROO_ACTUATOR_NAMES
 
-  body_names = _body_names(elbow)
-  assert cfg.commands is not None
-  motion_cmd = cfg.commands["motion"]
-  assert isinstance(motion_cmd, mdp.WbcMotionCommandCfg)
+  motion_cmd = _motion_cmd(cfg)
   motion_cmd.anchor_body_name = ANCHOR_BODY
-  motion_cmd.body_names = body_names
+  motion_cmd.body_names = BODY_NAMES
   motion_cmd.cop_body_names = FEET_BODIES
   motion_cmd.joint_position_range = (-0.05, 0.05)
   motion_cmd.tracked_body_names = ("arm_right_tip_link", "arm_left_tip_link")
-  motion_cmd.robot_type = robot_type
+  motion_cmd.robot_type = "Kangaroo"
 
   # The actuated joints: the state's, the measured ones.
   actuated = SceneEntityCfg("robot", joint_names=(REGEX_ALL_ACTUATED_JOINTS,))
@@ -249,10 +266,7 @@ def _kangaroo_wbc_env_cfg(
   cfg.events["joint_armature"] = _joint_dr(mdp.dr.dof_armature, JOINT_ARMATURE)
 
   imagination = cfg.imagination
-  # FK: the command's bodies (tracking, failures) and the self-collision capsules'.
-  imagination.bodies = (
-    *body_names, *(n for n in self_collision_bodies if n not in body_names)
-  )
+  imagination.bodies = _imagination_bodies(BODY_NAMES, SELF_COLLISION_BODIES)
   imagination.sites = (IMU_SITE,)
   imagination.passive_joints = kangaroo_passive_leg_joints
   assert imagination.context is not None
@@ -262,7 +276,7 @@ def _kangaroo_wbc_env_cfg(
   context["com_asset_cfg"] = SceneEntityCfg("robot", body_names=(TORSO_BODY,))
   context["body_friction_asset_cfg"] = SceneEntityCfg("robot", geom_names=BODY_GEOMS)
 
-  cfg.metrics = _arm_metrics(range(1, num_arm_joints + 1))
+  cfg.metrics = _arm_metrics(range(1, 5))
 
   # Play: the WBC task's play settings.
   if play:
@@ -278,31 +292,27 @@ def _kangaroo_wbc_env_cfg(
   return cfg
 
 
-def pal_kangaroo_flat_supermimic_wbc_env_cfg(play: bool = False) -> SuperMimicEnvCfg:
-  """PAL Kangaroo (4-DoF arms) flat-ground WBC, trained with SuperMimic."""
-  return _kangaroo_wbc_env_cfg(
-    get_kangaroo_robot_cfg(),
-    KANGAROO_ACTION_SCALE,
-    KANGAROO_ACTUATOR_NAMES,
-    robot_type="Kangaroo",
-    elbow=3,
-    num_arm_joints=4,
-    self_collision_bodies=SELF_COLLISION_BODIES,
-    play=play,
-  )
-
-
 def pal_kangaroo_grippers_flat_supermimic_wbc_env_cfg(
   play: bool = False,
 ) -> SuperMimicEnvCfg:
-  """PAL Kangaroo with grippers (7-DoF arms) flat-ground WBC, trained with SuperMimic."""
-  return _kangaroo_wbc_env_cfg(
-    get_kangaroo_grippers_robot_cfg(),
-    KANGAROO_GRIPPERS_ACTION_SCALE,
-    KANGAROO_GRIPPERS_ACTUATOR_NAMES,
-    robot_type="Kangaroo_grippers",
-    elbow=4,
-    num_arm_joints=7,
-    self_collision_bodies=GRIPPERS_SELF_COLLISION_BODIES,
-    play=play,
+  """PAL Kangaroo with grippers (7-DoF arms) flat-ground WBC, trained with SuperMimic: the
+  base Kangaroo's, with the grippers robot, its 7-DoF arms and their extra capsules."""
+  cfg = pal_kangaroo_flat_supermimic_wbc_env_cfg(play=play)
+
+  cfg.scene.entities = {"robot": get_kangaroo_grippers_robot_cfg()}
+
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  joint_pos_action.scale = KANGAROO_GRIPPERS_ACTION_SCALE
+  joint_pos_action.actuator_names = KANGAROO_GRIPPERS_ACTUATOR_NAMES
+
+  motion_cmd = _motion_cmd(cfg)
+  motion_cmd.body_names = GRIPPERS_BODY_NAMES
+  motion_cmd.robot_type = "Kangaroo_grippers"
+
+  cfg.imagination.bodies = _imagination_bodies(
+    GRIPPERS_BODY_NAMES, GRIPPERS_SELF_COLLISION_BODIES
   )
+  cfg.metrics = _arm_metrics(range(1, 8))
+
+  return cfg
