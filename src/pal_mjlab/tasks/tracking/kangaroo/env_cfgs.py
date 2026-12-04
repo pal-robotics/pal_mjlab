@@ -1,5 +1,8 @@
 """PAL Robotics Kangaroo Flat terrain tracking configuration."""
 
+import math
+from dataclasses import fields
+
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
@@ -17,12 +20,21 @@ from pal_mjlab.robots import (
   HIP_XY_CONVEX_HULL_POINTS,
   KANGAROO_ACTION_SCALE,
   KANGAROO_ACTUATOR_NAMES,
+  KANGAROO_GRIPPERS_ACTION_SCALE,
+  KANGAROO_GRIPPERS_ACTUATOR_NAMES,
   KANGAROO_HANDS_ACTION_SCALE,
   KANGAROO_HANDS_ACTUATOR_NAMES,
+  get_kangaroo_grippers_robot_cfg,
   get_kangaroo_hands_robot_cfg,
   get_kangaroo_robot_cfg,
 )
+from pal_mjlab.robots.pal_kangaroo.kangaroo_constants import NATURAL_FREQ
+from pal_mjlab.tasks.tracking.mdp import RampedJointPositionActionCfg
 from pal_mjlab.tasks.velocity import mdp
+
+# The grippers tracking gives the arms and the waist the action scale of softer
+# gains than their own: those of this natural frequency [Hz].
+ARM_WAIST_ACTION_SCALE_FREQ_HZ = 1.5
 
 
 def pal_kangaroo_flat_tracking_env_cfg(
@@ -217,5 +229,71 @@ def pal_kangaroo_hands_flat_env_cfg(
   assert isinstance(joint_pos_action, JointPositionActionCfg)
   joint_pos_action.scale = KANGAROO_HANDS_ACTION_SCALE
   joint_pos_action.actuator_names = KANGAROO_HANDS_ACTUATOR_NAMES
+
+  return cfg
+
+
+def pal_kangaroo_grippers_flat_tracking_env_cfg(
+  has_state_estimation: bool = False,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Create PAL Robotics KANGAROO with grippers (7 DoF per arm) flat terrain tracking configuration.
+
+  It tracks every link that an actuated joint moves, so that the pose of its own
+  link pins each joint. With the bodies tracked on the 4-DoF arms alone, the wrist
+  (three joints up to the hand) has two joint solutions for one pose of the hand.
+  """
+  cfg = pal_kangaroo_flat_tracking_env_cfg(
+    has_state_estimation=has_state_estimation, play=play
+  )
+
+  cfg.scene.entities = {"robot": get_kangaroo_grippers_robot_cfg()}
+  # mjlab's tracking default: the same 50 Hz policy as the 2 ms x 10 of the
+  # other Kangaroo tracking tasks, with 2.5x fewer physics steps.
+  cfg.sim.mujoco.timestep = 0.005
+  cfg.decimation = 4
+  # The knee linkage and the self collisions take more constraint rows than
+  # mjlab's default of 250 per world (up to 329 seen with real motions).
+  cfg.sim.njmax = 1024
+
+  # Its targets can ramp as pal_policy_controller's do (target_ramp, off by default).
+  base_action = cfg.actions["joint_pos"]
+  assert isinstance(base_action, JointPositionActionCfg)
+  joint_pos_action = RampedJointPositionActionCfg(
+    **{f.name: getattr(base_action, f.name) for f in fields(base_action) if f.init}
+  )
+  # A unit action moves the targets of the arms and the waist as far as it would
+  # with gains at ARM_WAIST_ACTION_SCALE_FREQ_HZ.
+  softer = (NATURAL_FREQ / (2.0 * math.pi * ARM_WAIST_ACTION_SCALE_FREQ_HZ)) ** 2
+  joint_pos_action.scale = {
+    name: scale * softer if name.startswith(("arm_", "pelvis_")) else scale
+    for name, scale in KANGAROO_GRIPPERS_ACTION_SCALE.items()
+  }
+  joint_pos_action.actuator_names = KANGAROO_GRIPPERS_ACTUATOR_NAMES
+  cfg.actions["joint_pos"] = joint_pos_action
+
+  assert cfg.commands is not None
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionCommandCfg)
+  # The base, then every link that an actuated joint moves, in the model's order.
+  motion_cmd.body_names = (
+    "base_link",
+    "pelvis_1_link",
+    "pelvis_2_link",
+    *(f"arm_{side}_{i}_link" for side in ("left", "right") for i in range(1, 8)),
+    *(
+      f"leg_{side}_{i}_link"
+      for side in ("left", "right")
+      for i in ("1", "2", "3", "length", "4", "5")
+    ),
+  )
+
+  # The hands are the last links of the 7-DoF arms.
+  cfg.terminations["ee_body_pos"].params["body_names"] = (
+    "leg_left_5_link",
+    "leg_right_5_link",
+    "arm_left_7_link",
+    "arm_right_7_link",
+  )
 
   return cfg

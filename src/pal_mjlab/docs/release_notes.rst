@@ -21,6 +21,17 @@ The changes below have landed on ``main`` since the ``v1.0.0`` tag
 New Features & Tasks
 ^^^^^^^^^^^^^^^^^^^^^
 
+- **New tracking task for the Kangaroo grippers model.** Adds
+  ``Mjlab-Tracking-Flat-Pal-Kangaroo-Grippers``, the simple tracking task on
+  the model with 7-DoF arms. It tracks every link that an actuated joint
+  moves, so that each joint is pinned by the pose of its own link (with the
+  4-DoF bodies alone, the wrist has two joint solutions for one hand pose),
+  and the end-effector termination checks the last arm links. Its physics
+  steps at 5 ms x 4, mjlab's tracking default, instead of 2 ms x 10, with
+  room for 1024 constraint rows per world. Its actions can ramp the drives'
+  targets as pal_policy_controller's target_ramp does (off by default).
+  (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)
+
 - **Kangaroo tracking: less joint velocity noise.** The Kangaroo tracking tasks
   observe the joint velocities with a noise of 0.05 instead of mjlab's 0.5.
   (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)

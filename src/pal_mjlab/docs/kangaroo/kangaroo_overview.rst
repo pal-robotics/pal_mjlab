@@ -76,6 +76,10 @@ type (Flat, Rough, Stairs) and a model variant:
      - Tracking
      - Flat
      - Hands
+   * - ``Mjlab-Tracking-Flat-Pal-Kangaroo-Grippers``
+     - Tracking
+     - Flat
+     - Grippers
    * - ``Mjlab-Tracking-Flat-Pal-Kangaroo-Lower-Body``
      - Tracking
      - Flat
