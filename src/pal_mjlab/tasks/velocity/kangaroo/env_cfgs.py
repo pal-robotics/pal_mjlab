@@ -8,6 +8,7 @@ from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers import MetricsTermCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
@@ -811,17 +812,19 @@ def pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg(
   The arms are driven by differential-IK hand position commands instead of the
   policy.
   """
-  return _leg_and_pelvis_control_only(pal_kangaroo_flat_env_cfg(play))
+  return _leg_and_pelvis_control_only(pal_kangaroo_flat_env_cfg(play), play)
 
 
 def pal_kangaroo_leg_and_pelvis_control_only_rough_env_cfg(
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
   """Rough terrain counterpart of ``pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg``."""
-  return _leg_and_pelvis_control_only(pal_kangaroo_rough_env_cfg(play))
+  return _leg_and_pelvis_control_only(pal_kangaroo_rough_env_cfg(play), play)
 
 
-def _leg_and_pelvis_control_only(cfg: ManagerBasedRlEnvCfg) -> ManagerBasedRlEnvCfg:
+def _leg_and_pelvis_control_only(
+  cfg: ManagerBasedRlEnvCfg, play: bool
+) -> ManagerBasedRlEnvCfg:
   """Restrict the policy to leg + pelvis joints and drive the arms by IK commands."""
   actuated_joints = (
     REGEX_ALL_ACTUATED_LOWER_BODY_JOINTS_WITH_PELVIS  # Exclude all arm joints
@@ -910,6 +913,21 @@ def _leg_and_pelvis_control_only(cfg: ManagerBasedRlEnvCfg) -> ManagerBasedRlEnv
     ),
     base_position=(0.3, -0.3, -0.2),
   )
+
+  # Hold both hands at their base position (rel_base_position=1.0) for the first
+  # 10k PPO iterations (24 env steps each) so the policy learns to walk first,
+  # then enable the random hand targets.
+  if not play:
+    cfg.curriculum["arm_commands"] = CurriculumTermCfg(
+      func=mdp.command_curriculum,
+      params={
+        "command_names": ("arm_left_command", "arm_right_command"),
+        "stages": [
+          {"step": 0, "rel_base_position": 1.0},
+          {"step": 10_000 * 24, "rel_base_position": 0.1},
+        ],
+      },
+    )
 
   return cfg
 
