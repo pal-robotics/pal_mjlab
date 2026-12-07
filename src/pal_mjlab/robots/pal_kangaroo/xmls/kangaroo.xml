@@ -269,6 +269,19 @@
     <exclude body1="leg_left_ankle_bar_collision" body2="leg_left_foot_collision_avoidance_capsule_link"/>
     <exclude body1="leg_left_knee_link" body2="leg_left_foot_collision_avoidance_capsule_link"/>
 
+
+    <exclude body1="arm_left_4_link" body2="pelvis_2_link"/>
+    <exclude body1="arm_right_4_link" body2="pelvis_2_link"/>
+
+    <exclude body1="arm_left_4_link" body2="leg_left_femur_link"/>
+    <exclude body1="arm_left_4_link" body2="leg_right_femur_link"/>
+    <exclude body1="arm_left_4_link" body2="leg_left_1_link"/>
+    <exclude body1="arm_left_4_link" body2="leg_right_1_link"/>
+
+    <exclude body1="arm_right_4_link" body2="leg_right_femur_link"/>
+    <exclude body1="arm_right_4_link" body2="leg_left_femur_link"/>
+    <exclude body1="arm_right_4_link" body2="leg_left_1_link"/>
+    <exclude body1="arm_right_4_link" body2="leg_right_1_link"/>
   </contact>
 
   <sensor>
