@@ -898,7 +898,7 @@ def _leg_and_pelvis_control_only(
     resampling_time_range=(5.0, 15.0),
     ranges=mdp.UniformHandPositionCommandCfg.Ranges(
       x=(0.3, 0.5),
-      y=(-0.05, 0.2),
+      y=(0.05, 0.2),
       z=(-0.2, 0.3),
     ),
     base_position=(0.3, 0.3, -0.2),
@@ -908,7 +908,7 @@ def _leg_and_pelvis_control_only(
     resampling_time_range=(5.0, 15.0),
     ranges=mdp.UniformHandPositionCommandCfg.Ranges(
       x=(0.3, 0.5),
-      y=(-0.2, 0.05),
+      y=(-0.2, -0.05),
       z=(-0.2, 0.3),
     ),
     base_position=(0.3, -0.3, -0.2),
