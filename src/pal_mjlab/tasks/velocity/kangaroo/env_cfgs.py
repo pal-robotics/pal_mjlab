@@ -924,7 +924,8 @@ def _leg_and_pelvis_control_only(
         "command_names": ("arm_left_command", "arm_right_command"),
         "stages": [
           {"step": 0, "rel_base_position": 1.0},
-          {"step": 10_000 * 24, "rel_base_position": 0.1},
+          {"step": 10_000 * 24, "rel_base_position": 0.5},
+          {"step": 20_000 * 24, "rel_base_position": 0.1},
         ],
       },
     )
