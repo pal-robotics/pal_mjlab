@@ -5,6 +5,10 @@ from .arm_rel_position_command import UniformHandPositionCommandCfg  # noqa: F40
 from .commands import *  # noqa: F401, F403
 from .curriculums import *  # noqa: F401, F403
 from .events import *  # noqa: F401, F403  # noqa: F401, F403
+from .hold_default_joint_pos_action import (  # noqa: F401
+  HoldDefaultJointPosAction,
+  HoldDefaultJointPosActionCfg,
+)
 from .metrics import *  # noqa: F401, F403
 from .observations import *  # noqa: F401, F403
 from .policy_independent_differential_ik_action import (  # noqa: F401
