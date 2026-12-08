@@ -929,6 +929,18 @@ def _leg_and_pelvis_control_only(
         ],
       },
     )
+    # Train more standing envs once walking is learnt (after 15k iterations).
+    cfg.curriculum["standing_envs"] = CurriculumTermCfg(
+      func=mdp.command_curriculum,
+      params={
+        "command_names": ("twist",),
+        "stages": [
+          {"step": 0, "rel_standing_envs": 0.1},
+          {"step": 10000 * 24, "rel_standing_envs": 0.2},
+          {"step": 20000 * 24, "rel_standing_envs": 0.3},
+        ],
+      },
+    )
 
   return cfg
 
