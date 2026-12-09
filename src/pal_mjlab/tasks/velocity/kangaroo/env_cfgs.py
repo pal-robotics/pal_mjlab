@@ -873,7 +873,7 @@ def _leg_and_pelvis_control_only(
   #   random_walk_step_std=0.02,
   # )
 
-  # Hold the arms (not driven by the policy) at their default pose.
+  # Hold the arms (not driven by the policy) at the pose set by reset_arm_joints.
   cfg.actions["arm_hold"] = mdp.HoldDefaultJointPosActionCfg(joint_names=(r"arm_.*",))
 
   # cfg.actions["arm_left_action"] = mdp.PolicyIndependentDifferentialIKActionCfg(
