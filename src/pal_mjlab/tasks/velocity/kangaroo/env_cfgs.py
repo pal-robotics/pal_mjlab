@@ -873,62 +873,65 @@ def _leg_and_pelvis_control_only(
   #   random_walk_step_std=0.02,
   # )
 
-  cfg.actions["arm_left_action"] = mdp.PolicyIndependentDifferentialIKActionCfg(
-    entity_name="robot",
-    actuator_names=(r"arm_left_.*",),
-    frame_type="site",
-    frame_name="ee_left",
-    command_name="arm_left_command",
-    asset_cfg=SceneEntityCfg("robot"),
-    orientation_weight=0.0,
-    use_relative_mode=False,
-  )
-  cfg.actions["arm_right_action"] = mdp.PolicyIndependentDifferentialIKActionCfg(
-    entity_name="robot",
-    actuator_names=(r"arm_right_.*",),
-    frame_type="site",
-    frame_name="ee_right",
-    command_name="arm_right_command",
-    asset_cfg=SceneEntityCfg("robot"),
-    orientation_weight=0.0,
-    use_relative_mode=False,
-  )
+  # Hold the arms (not driven by the policy) at their default pose.
+  cfg.actions["arm_hold"] = mdp.HoldDefaultJointPosActionCfg(joint_names=(r"arm_.*",))
 
-  cfg.commands["arm_left_command"] = mdp.UniformHandPositionCommandCfg(
-    resampling_time_range=(5.0, 15.0),
-    ranges=mdp.UniformHandPositionCommandCfg.Ranges(
-      x=(0.3, 0.5),
-      y=(0.05, 0.2),
-      z=(-0.2, 0.3),
-    ),
-    base_position=(0.3, 0.3, -0.2),
-  )
+  # cfg.actions["arm_left_action"] = mdp.PolicyIndependentDifferentialIKActionCfg(
+  #   entity_name="robot",
+  #   actuator_names=(r"arm_left_.*",),
+  #   frame_type="site",
+  #   frame_name="ee_left",
+  #   command_name="arm_left_command",
+  #   asset_cfg=SceneEntityCfg("robot"),
+  #   orientation_weight=0.0,
+  #   use_relative_mode=False,
+  # )
+  # cfg.actions["arm_right_action"] = mdp.PolicyIndependentDifferentialIKActionCfg(
+  #   entity_name="robot",
+  #   actuator_names=(r"arm_right_.*",),
+  #   frame_type="site",
+  #   frame_name="ee_right",
+  #   command_name="arm_right_command",
+  #   asset_cfg=SceneEntityCfg("robot"),
+  #   orientation_weight=0.0,
+  #   use_relative_mode=False,
+  # )
 
-  cfg.commands["arm_right_command"] = mdp.UniformHandPositionCommandCfg(
-    resampling_time_range=(5.0, 15.0),
-    ranges=mdp.UniformHandPositionCommandCfg.Ranges(
-      x=(0.3, 0.5),
-      y=(-0.2, -0.05),
-      z=(-0.2, 0.3),
-    ),
-    base_position=(0.3, -0.3, -0.2),
-  )
+  # cfg.commands["arm_left_command"] = mdp.UniformHandPositionCommandCfg(
+  #   resampling_time_range=(5.0, 15.0),
+  #   ranges=mdp.UniformHandPositionCommandCfg.Ranges(
+  #     x=(0.3, 0.5),
+  #     y=(0.05, 0.2),
+  #     z=(-0.2, 0.3),
+  #   ),
+  #   base_position=(0.3, 0.3, -0.2),
+  # )
+
+  # cfg.commands["arm_right_command"] = mdp.UniformHandPositionCommandCfg(
+  #   resampling_time_range=(5.0, 15.0),
+  #   ranges=mdp.UniformHandPositionCommandCfg.Ranges(
+  #     x=(0.3, 0.5),
+  #     y=(-0.2, -0.05),
+  #     z=(-0.2, 0.3),
+  #   ),
+  #   base_position=(0.3, -0.3, -0.2),
+  # )
 
   # Hold both hands at their base position (rel_base_position=1.0) for the first
   # 10k PPO iterations (24 env steps each) so the policy learns to walk first,
   # then enable the random hand targets.
   if not play:
-    cfg.curriculum["arm_commands"] = CurriculumTermCfg(
-      func=mdp.command_curriculum,
-      params={
-        "command_names": ("arm_left_command", "arm_right_command"),
-        "stages": [
-          {"step": 0, "rel_base_position": 1.0},
-          {"step": 10_000 * 24, "rel_base_position": 0.5},
-          {"step": 20_000 * 24, "rel_base_position": 0.1},
-        ],
-      },
-    )
+    # cfg.curriculum["arm_commands"] = CurriculumTermCfg(
+    #   func=mdp.command_curriculum,
+    #   params={
+    #     "command_names": ("arm_left_command", "arm_right_command"),
+    #     "stages": [
+    #       {"step": 0, "rel_base_position": 1.0},
+    #       {"step": 10_000 * 24, "rel_base_position": 0.5},
+    #       {"step": 20_000 * 24, "rel_base_position": 0.1},
+    #     ],
+    #   },
+    # )
     # Train more standing envs once walking is learnt (after 15k iterations).
     cfg.curriculum["standing_envs"] = CurriculumTermCfg(
       func=mdp.command_curriculum,
