@@ -958,6 +958,36 @@ def arm_pose_tracking(
   return torch.exp(-error / std**2)
 
 
+def base_height_above_feet(
+  env: ManagerBasedRlEnv,
+  target_height: float,
+  std_standing: float,
+  std_moving: float,
+  command_name: str,
+  standing_threshold: float = 0.1,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """``exp(-(h - target)^2 / std^2)``, h = root height above the lowest foot site.
+
+  Relative to the stance foot (the lowest of ``asset_cfg.site_names``), so it holds
+  on rough terrain and ramps, and the swing foot does not lower it. The tolerance
+  is ``std_standing`` while the command speed (``|v_xy| + |w_z|``) is below
+  ``standing_threshold`` and ``std_moving`` otherwise.
+  """
+  asset: Entity = env.scene[asset_cfg.name]
+  feet_z = asset.data.site_pos_w[:, asset_cfg.site_ids, 2]
+  height = asset.data.root_link_pos_w[:, 2] - feet_z.min(dim=1).values
+  command = env.command_manager.get_command(command_name)
+  assert command is not None
+  speed = torch.norm(command[:, :2], dim=1) + torch.abs(command[:, 2])
+  standing = speed < standing_threshold
+  std = torch.where(standing, std_standing, std_moving)
+  env.extras["log"]["Metrics/base_height_above_feet"] = torch.mean(height)
+  if standing.any():
+    env.extras["log"]["Metrics/base_height_standing"] = torch.mean(height[standing])
+  return torch.exp(-torch.square(height - target_height) / std**2)
+
+
 def action_rate_after_reset(env: ManagerBasedRlEnv, duration: float) -> torch.Tensor:
   """``action_rate_l2`` only during the first ``duration`` seconds of an episode.
 

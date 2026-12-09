@@ -1236,7 +1236,12 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
     resampling_time_range=(4.0, 8.0), static_episode_prob=0.7
   )
   cfg.commands["arm_pose"] = arm_cmd
-  arm_joints = arm_cmd.library.left_joint_names + arm_cmd.library.right_joint_names
+  # More zero-velocity commands (10 % -> 25 % of the resamples): standing still
+  # holding a box, at the WBC switch and between walks, is a main use case.
+  twist_cmd = cfg.commands["twist"]
+  assert isinstance(twist_cmd, mdp.UniformVelocityCommandCfg)
+  twist_cmd.rel_standing_envs = 0.25
+  arm_joints =arm_cmd.library.left_joint_names + arm_cmd.library.right_joint_names
 
   ### ACTIONS: arm targets relative to the arm command.
 
@@ -1321,6 +1326,22 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
   # Smooth controller switch: target jumps cost 5x more in the first 0.5 s.
   cfg.rewards["action_rate_after_reset"] = RewardTermCfg(
     func=mdp.action_rate_after_reset, weight=-1.0, params={"duration": 0.5}
+  )
+  # Constant base height, mostly when standing: the leg-length actuators sag under
+  # the robot weight (0.89 -> 0.72 m with the reset-pose targets held), and with a
+  # payload crouching lowers the CoM, so the policy sank at zero speed. Height of
+  # the root above the stance foot (default pose: 0.895 m), 3 cm tolerance standing
+  # (2 cm low -> 0.64), 5 cm moving.
+  cfg.rewards["base_height"] = RewardTermCfg(
+    func=mdp.base_height_above_feet,
+    weight=1.0,
+    params={
+      "target_height": 0.88,
+      "std_standing": 0.03,
+      "std_moving": 0.05,
+      "command_name": "twist",
+      "asset_cfg": SceneEntityCfg("robot", site_names=("left_foot", "right_foot")),
+    },
   )
   # Default-pose reward on legs and pelvis only (it pulled the arms to default).
   pose = cfg.rewards["pose"]
