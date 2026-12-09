@@ -936,8 +936,7 @@ def _leg_and_pelvis_control_only(
         "command_names": ("twist",),
         "stages": [
           {"step": 0, "rel_standing_envs": 0.1},
-          {"step": 10000 * 24, "rel_standing_envs": 0.2},
-          {"step": 20000 * 24, "rel_standing_envs": 0.3},
+          {"step": 10000 * 24, "rel_standing_envs": 0.25},
         ],
       },
     )
