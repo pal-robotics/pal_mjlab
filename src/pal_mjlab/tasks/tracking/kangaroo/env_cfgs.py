@@ -1,6 +1,7 @@
 """PAL Robotics Kangaroo Flat terrain tracking configuration."""
 
 import math
+import re
 from dataclasses import fields
 
 from mjlab.envs import ManagerBasedRlEnvCfg
@@ -294,6 +295,50 @@ def pal_kangaroo_grippers_flat_tracking_env_cfg(
     "leg_right_5_link",
     "arm_left_7_link",
     "arm_right_7_link",
+  )
+
+  return cfg
+
+
+def pal_kangaroo_hands_flat_tracking_env_cfg(
+  has_state_estimation: bool = False,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Create PAL Robotics KANGAROO with hands (5 DoF per arm) flat terrain tracking configuration.
+
+  It is the grippers' tracking on the 5-DoF arms: the hands, whose joints the
+  model leaves out, are fixed to the fifth links.
+  """
+  cfg = pal_kangaroo_grippers_flat_tracking_env_cfg(
+    has_state_estimation=has_state_estimation, play=play
+  )
+
+  cfg.scene.entities = {"robot": get_kangaroo_hands_robot_cfg()}
+
+  # The grippers' action without the two wrist joints the hands model lacks.
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  assert isinstance(joint_pos_action.scale, dict)
+  joint_pos_action.scale = {
+    name: joint_pos_action.scale[name] for name in KANGAROO_HANDS_ACTION_SCALE
+  }
+  joint_pos_action.actuator_names = KANGAROO_HANDS_ACTUATOR_NAMES
+
+  assert cfg.commands is not None
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionCommandCfg)
+  motion_cmd.body_names = tuple(
+    name
+    for name in motion_cmd.body_names
+    if not re.fullmatch(r"arm_.*_[67]_link", name)
+  )
+
+  # The hands are fixed to the last links of the 5-DoF arms.
+  cfg.terminations["ee_body_pos"].params["body_names"] = (
+    "leg_left_5_link",
+    "leg_right_5_link",
+    "arm_left_5_link",
+    "arm_right_5_link",
   )
 
   return cfg
