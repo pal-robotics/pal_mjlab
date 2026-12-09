@@ -210,7 +210,9 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
   ##
   # Rewards. exp(-e / std²) is flat far from its target, where the policy gets no gradient;
   # its slope peaks at an error of std / √2, so each std is about the error the policy
-  # must still correct.
+  # must still correct. Near the target the pull is ~ e / std², so a loose kernel barely
+  # corrects small errors: the wide kernels (body_pos, std 0.3) give the gradient from far
+  # off, the tight ones (body_pos_fine, the velocities) the precision, close to PPO WBC's.
   ##
 
   rewards: dict[str, RewardTermCfg] = {
@@ -225,24 +227,24 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
     ),
     # A narrow kernel next to the wide one: the wide one averages the bodies and barely
     # notices one far off (a hand 0.25 m off, the others at 5 cm: 0.88), yet that hand ends
-    # the episode (ee_body_pos); this one gives 0.61 there.
+    # the episode (ee_body_pos); this one gives 0.33 there, and keeps pulling at a few cm.
     "motion_body_pos_fine": RewardTermCfg(
-      func=mdp.motion_body_pos_exp, weight=1.0, params={"std": 0.15}
+      func=mdp.motion_body_pos_exp, weight=1.0, params={"std": 0.1}
     ),
     "motion_body_ori": RewardTermCfg(
       func=mdp.motion_body_ori_exp, weight=1.0, params={"std": 0.4}
     ),
     "motion_body_lin_vel": RewardTermCfg(
-      func=mdp.motion_body_lin_vel_exp, weight=1.0, params={"std": 1.0}
+      func=mdp.motion_body_lin_vel_exp, weight=1.0, params={"std": 0.5}
     ),
     "motion_body_ang_vel": RewardTermCfg(
-      func=mdp.motion_body_ang_vel_exp, weight=1.0, params={"std": 1.6}
+      func=mdp.motion_body_ang_vel_exp, weight=1.0, params={"std": 1.2}
     ),
     "motion_root_lin_vel_b": RewardTermCfg(
-      func=mdp.motion_root_lin_vel_b_exp, weight=1.0, params={"std": 0.3}
+      func=mdp.motion_root_lin_vel_b_exp, weight=1.0, params={"std": 0.2}
     ),
     "motion_root_ang_vel_b": RewardTermCfg(
-      func=mdp.motion_root_ang_vel_b_exp, weight=1.0, params={"std": 0.6}
+      func=mdp.motion_root_ang_vel_b_exp, weight=1.0, params={"std": 0.4}
     ),
     # Means of per-joint kernels (``mdp/rewards.py``), each joint's std by name (set per
     # robot): one std here would mix the leg length joints (m) with the hinges (rad).
@@ -262,7 +264,7 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
       weight=0.5,
       params={"std": 1.5, "asset_cfg": SceneEntityCfg("robot")},  # Set per robot.
     ),
-    "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-1e-1),
+    "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.15),
     # Geometric (``mdp/self_collision.py``): the FK bodies must hold every collision
     # capsule's body (set per robot).
     "self_collisions": RewardTermCfg(func=mdp.self_collision_cost, weight=-10.0),
