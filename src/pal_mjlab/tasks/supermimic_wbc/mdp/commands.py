@@ -37,7 +37,7 @@ from pal_mjlab.tasks.supermimic.mdp.tracking import (
   root_pose_error,
 )
 from pal_mjlab.tasks.WBC.mdp.commands import OnlineMotionCommand, OnlineMotionCommandCfg
-from pal_mjlab.tasks.WBC.mdp.export_metadata import tracked_joint_names
+from pal_mjlab.tasks.WBC.mdp.export_metadata import reference_joint_names
 from pal_mjlab.utils.math.kinematics import TorchKinematics
 
 if TYPE_CHECKING:
@@ -284,8 +284,8 @@ class WbcMotionCommand(OnlineMotionCommand):
     return {
       "anchor_body_name": self.cfg.anchor_body_name,
       "body_names": list(self.cfg.body_names),
-      "tracked_body_names": list(self.cfg.tracked_body_names or self.cfg.body_names),
-      "tracked_joint_names": tracked_joint_names(
+      "reference_body_names": list(self.cfg.tracked_body_names or self.cfg.body_names),
+      "reference_joint_names": reference_joint_names(
         self._env, imagination_cfg(self._env).actor_groups
       ),
     }

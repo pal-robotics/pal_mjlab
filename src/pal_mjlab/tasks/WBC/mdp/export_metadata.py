@@ -1,8 +1,9 @@
 """WBC export metadata shared by the WBC runner and the SuperMimic WBC command.
 
-``tracked_joint_names``: the joints of the policy's ``ref_joint_pos`` / ``ref_joint_vel``
+``reference_joint_names``: the joints of the policy's ``ref_joint_pos`` / ``ref_joint_vel``
 observations, in the order they are observed, so that the robot builds those terms from a
-reference without guessing which joints they hold.
+reference without guessing which joints they hold. ``reference_body_names`` (written next
+to it) are the bodies of the reference the policy tracks.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
 REFERENCE_JOINT_TERMS = ("ref_joint_pos", "ref_joint_vel")
 
 
-def tracked_joint_names(env: ManagerBasedRlEnv, groups: Iterable[str]) -> list[str]:
+def reference_joint_names(env: ManagerBasedRlEnv, groups: Iterable[str]) -> list[str]:
   """The joints of the reference joint terms of the observation ``groups`` (the policy's).
 
   Both terms index the reference, which holds every robot joint in the robot's order, by
