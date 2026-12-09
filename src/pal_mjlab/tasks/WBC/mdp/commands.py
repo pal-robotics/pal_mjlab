@@ -10,6 +10,7 @@ import numpy as np
 import torch
 import os
 import itertools
+import json
 import multiprocessing as mp
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
@@ -39,7 +40,8 @@ from pal_mjlab.robots.pal_kangaroo.kangaroo_constants import (
   KANGAROO_XML,
   KANGAROO_LOWER_BODY_XML,
   KANGAROO_HANDS_XML, 
-  KANGAROO_GRIPPERS_XML
+  KANGAROO_GRIPPERS_XML,
+  kangaroo_passive_leg_joints,
 )
 
 if TYPE_CHECKING:
@@ -575,6 +577,169 @@ class MotionLoaderCsv:
   def sanity_check(self, data, name: str = ""):
     return _sanity_trim(data, self.sanity, name)
 
+
+class MotionLoaderNpy:
+  """Load a packed motion library (SuperMimic's format) into one contiguous GPU motion
+  library, with the same attributes as ``MotionLoaderCsv``.
+
+  The folder holds one array per quantity for every clip back to back, at the env's rate:
+  ``root_pos_w`` (F, 3), ``root_quat_w`` (F, 4, wxyz), ``root_lin_vel_w`` and
+  ``root_ang_vel_w`` (F, 3, world frame), ``joint_pos`` and ``joint_vel`` (F, J), with
+  ``joint_names.json`` (J), ``motion_ends.npy`` (each clip's end frame, exclusive) and
+  ``motion_names.json``. The arrays are read memory-mapped, clip by clip.
+
+  Differences with the CSV path:
+    - no resampling: the frame rate must be the env's; checked from the data, since a
+      joint's position must advance by its velocity times dt;
+    - the joints are mapped by name to the model's order; the Kangaroo's passive leg
+      joints (femur, knee), absent from a packed library, follow from the leg length;
+    - no sanity trim (packed libraries are gated when they are built);
+    - with ``max_frames`` below the library's size, a seeded random subset of clips.
+  """
+
+  _FIELDS = (
+    "root_pos_w", "root_quat_w", "root_lin_vel_w", "root_ang_vel_w", "joint_pos", "joint_vel"
+  )
+
+  def __init__(
+    self,
+    motion_dir: str,
+    joint_names: list[str],
+    fps: float = 50.0,
+    device: str = "cpu",
+    max_frames: int = 3_000_000,
+    store_dtype: torch.dtype = torch.float32,
+  ) -> None:
+    import random
+
+    source = Path(motion_dir).expanduser().resolve()
+    missing = [f for f in self._FIELDS if not (source / f"{f}.npy").is_file()]
+    if missing:
+      raise FileNotFoundError(f"Not a packed motion library, no {missing} in {source}")
+
+    data = {f: np.load(source / f"{f}.npy", mmap_mode="r") for f in self._FIELDS}
+    ends = np.load(source / "motion_ends.npy").astype(np.int64)
+    starts = np.concatenate([[0], ends[:-1]])
+    names_file = source / "motion_names.json"
+    clip_names = (
+      json.loads(names_file.read_text()) if names_file.is_file()
+      else [f"clip_{i:05d}" for i in range(len(ends))]
+    )
+    lib_joints = json.loads((source / "joint_names.json").read_text())
+    if ends[-1] != data["joint_pos"].shape[0] or len(clip_names) != len(ends):
+      raise ValueError(f"{source}: motion_ends / motion_names do not match the arrays")
+
+    # The model's joints: from the library by name, or passive (computed).
+    col = {n: i for i, n in enumerate(lib_joints)}
+    passive = sorted(set(joint_names) - set(col))
+    kangaroo_passive = {f"leg_{s}_{j}_joint" for s in ("left", "right") for j in ("femur", "knee")}
+    if not set(passive) <= kangaroo_passive:
+      raise ValueError(f"{source}: no data for the joints {passive}")
+    lib_ids = [col.get(n, 0) for n in joint_names]
+    J = len(joint_names)
+
+    self._check_fps(data, starts, ends, fps, source)
+
+    # Seeded shuffle, as the CSV loader, so a capped library is a random subset of the
+    # clips; then the kept clips in file order (sequential reads).
+    order = list(range(len(ends)))
+    random.Random(0).shuffle(order)
+    keep, total = [], 0
+    for c in order:
+      n = int(ends[c] - starts[c])
+      if n < 3:
+        continue
+      if total + n > max_frames:
+        break
+      keep.append(c)
+      total += n
+    keep.sort()
+    if not keep:
+      raise ValueError(f"No clip of {source} fits in max_frames={max_frames}")
+
+    lib = torch.empty((total, _ROOT_COLS + 2 * J), dtype=store_dtype, device=device)
+    names, lengths, i = [], [], 0
+    for c in tqdm(keep, desc="Reading npy clips", unit="clip"):
+      s, e = int(starts[c]), int(ends[c])
+      clip = {f: torch.from_numpy(np.array(data[f][s:e])).to(device) for f in self._FIELDS}
+      jp, jv = clip["joint_pos"][:, lib_ids], clip["joint_vel"][:, lib_ids]
+      if passive:
+        by_name_p = {n: clip["joint_pos"][:, col[n]] for n in lib_joints}
+        by_name_v = {n: clip["joint_vel"][:, col[n]] for n in lib_joints}
+        computed = kangaroo_passive_leg_joints(by_name_p, by_name_v)
+        for n in passive:
+          k = joint_names.index(n)
+          jp[:, k], jv[:, k] = computed[n]
+      n = e - s
+      lib[i : i + n] = torch.cat(
+        [
+          clip["root_pos_w"],
+          clip["root_quat_w"][:, [1, 2, 3, 0]],  # wxyz -> xyzw, the library's layout
+          clip["root_lin_vel_w"],
+          clip["root_ang_vel_w"],
+          jp,
+          jv,
+        ],
+        dim=-1,
+      ).to(store_dtype)
+      i += n
+      names.append(clip_names[c])
+      lengths.append(n)
+
+    print(
+      f"[MotionLoaderNpy] {len(lengths)} of {len(ends)} clips, {total} frames, "
+      f"{lib.numel() * lib.element_size() / 1e6:.0f} MB on {device}"
+      + (f"; passive joints computed: {passive}" if passive else "")
+    )
+
+    self.root_pos = lib[:, 0:3]
+    self.root_quat = lib[:, 3:7]                       # xyzw
+    self.root_lin_vel = lib[:, 7:10]
+    self.root_ang_vel = lib[:, 10:13]
+    self.joint_pos = lib[:, _ROOT_COLS : _ROOT_COLS + J]
+    self.joint_vel = lib[:, _ROOT_COLS + J :]
+    self._lib = lib
+
+    segment_start = np.concatenate([[0], np.cumsum(lengths)[:-1]]).tolist()
+    self.segment_start_idx = torch.tensor(segment_start, dtype=torch.long, device=device)
+    self.segment_length = torch.tensor(lengths, dtype=torch.long, device=device)
+    self.segment_end_idx = self.segment_start_idx + self.segment_length
+    self.num_trajectories = len(lengths)
+    self.segment_names = tuple(names)
+    self.time_step_total = max(lengths)
+    self.trajectory_probs = (
+      self.segment_length.float() / self.segment_length.sum().float()
+    ).to(device=device)
+
+  @staticmethod
+  def _check_fps(
+    data, starts, ends, fps: float, source: Path, clips: int = 50, window: int = 10
+  ) -> None:
+    """The library's frame rate, from its first clips: each joint's displacement over
+    ``window`` frames against its velocity integrated over them (trapezoids, in frames),
+    q[t+w] - q[t] = dt * sum(v), least squares over every joint. Over a window, not one
+    frame: a noisy clip's finite-difference velocities lag its one-frame steps (a 50 Hz
+    CSV clip reads ~42 Hz from single frames). It must be ``fps`` (the env's): a packed
+    library is not resampled."""
+    num = den = 0.0
+    for c in range(min(clips, len(ends))):
+      q = np.asarray(data["joint_pos"][starts[c] : ends[c]], dtype=np.float64)
+      v = np.asarray(data["joint_vel"][starts[c] : ends[c]], dtype=np.float64)
+      if len(q) <= window:
+        continue
+      cv = np.concatenate([np.zeros((1, v.shape[1])), np.cumsum(0.5 * (v[1:] + v[:-1]), 0)])
+      dq, iv = q[window:] - q[:-window], cv[window:] - cv[:-window]
+      num += float((dq * iv).sum())
+      den += float((iv * iv).sum())
+    if den == 0.0 or num == 0.0:
+      return  # nothing moves: nothing to check
+    lib_fps = den / num
+    if not 0.9 * fps < lib_fps < 1.1 * fps:
+      raise ValueError(
+        f"{source} is at ~{lib_fps:.1f} Hz but the env steps at {fps:.1f} Hz; a packed "
+        "library is not resampled."
+      )
+
 class OnlineCsvToNpz:
   """Computes NPZ-equivalent reference data (joint_pos, joint_vel, body_pos_w,
   body_quat_w, body_lin_vel_w, body_ang_vel_w) on the fly from CSV motions,
@@ -596,6 +761,7 @@ class OnlineCsvToNpz:
     sanity: SanityCheckCfg = SanityCheckCfg(),
     max_frames: int = 3_000_000,
     precision: str = "float32",
+    motion_format: str = "csv",
   ):
     store_dtype = _parse_precision(precision)   # fail fast, before building anything
     self.device = device
@@ -636,15 +802,32 @@ class OnlineCsvToNpz:
     # Root of the free-floating tree; its subtree_com is the whole-robot CoM.
     self.robot_root_id = int(self.mjm.body_rootid[ids[0]])
 
-    self.motion_csv = MotionLoaderCsv(
-      motion_dir=motion_dir,
-      input_fps=input_fps,
-      output_fps=output_fps,
-      device=device,
-      sanity=sanity,
-      max_frames=max_frames,
-      store_dtype=store_dtype,
-    )
+    # Named motion_csv for its users; a MotionLoaderNpy has the same attributes.
+    if motion_format == "npy":
+      self.motion_csv = MotionLoaderNpy(
+        motion_dir=motion_dir,
+        joint_names=[  # the model's 1-dof joints, in qpos order
+          self.mjm.joint(j).name
+          for j in np.argsort(self.mjm.jnt_qposadr)
+          if self.mjm.jnt_type[j] != mujoco.mjtJoint.mjJNT_FREE
+        ],
+        fps=output_fps,
+        device=device,
+        max_frames=max_frames,
+        store_dtype=store_dtype,
+      )
+    elif motion_format == "csv":
+      self.motion_csv = MotionLoaderCsv(
+        motion_dir=motion_dir,
+        input_fps=input_fps,
+        output_fps=output_fps,
+        device=device,
+        sanity=sanity,
+        max_frames=max_frames,
+        store_dtype=store_dtype,
+      )
+    else:
+      raise ValueError(f"Unknown motion_format '{motion_format}': 'csv' or 'npy'")
 
     expected_nq = 7 + self.motion_csv.joint_pos.shape[1]
     if self.mjm.nq != expected_nq:
@@ -1565,6 +1748,7 @@ class OnlineMotionCommand(MotionCommand):
       sanity=cfg.sanity,
       max_frames=cfg.max_frames,
       precision=cfg.precision,
+      motion_format=cfg.motion_format,
     )
     return OnlineMotion(source, self.motion_anchor_body_index, self._env.step_dt)
 
@@ -1645,7 +1829,12 @@ class OnlineMotionCommandCfg(MotionCommandCfg):
   unless memory forces otherwise."""
 
   sanity: SanityCheckCfg = SanityCheckCfg()
-  # motion_dir now points at a directory of .csv files.
+  # motion_dir now points at a directory of .csv files, or a packed library (npy).
+
+  motion_format: Literal["csv", "npy"] = "csv"
+  """'csv': one CSV per clip (input_fps, resampled, sanity-trimmed). 'npy': a packed
+  library (SuperMimic's: root_*_w.npy, joint_pos/vel.npy, motion_ends.npy, ...), already at
+  the env's rate: input_fps and sanity are unused (``MotionLoaderNpy``)."""
 
   def build(self, env: ManagerBasedRlEnv) -> OnlineMotionCommand:
     return OnlineMotionCommand(self, env)
