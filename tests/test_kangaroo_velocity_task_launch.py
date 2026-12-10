@@ -17,6 +17,7 @@ KANGAROO_VELOCITY_TASKS = (
   "Mjlab-Velocity-Rough-Pal-Kangaroo-Lower-Body",
   "Mjlab-Velocity-Run-Pal-Kangaroo",
   "Mjlab-Velocity-Walk-Pal-Kangaroo",
+  "Mjlab-Velocity-Walk-Pal-Kangaroo-Hands",
   "Mjlab-Velocity-Walk-Carry-Pal-Kangaroo-Grippers",
   "Mjlab-Velocity-Stairs-Pal-Kangaroo",
 )

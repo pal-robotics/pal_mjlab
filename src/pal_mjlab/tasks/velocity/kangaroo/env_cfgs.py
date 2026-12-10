@@ -1182,6 +1182,46 @@ def pal_kangaroo_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   return cfg
 
 
+def pal_kangaroo_walk_hands_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Create PAL Robotics KANGAROO (5-DoF arms, hands) walking velocity configuration.
+
+  The walking task (see ``pal_kangaroo_walk_env_cfg``) on the hands model: walking
+  speeds (-1.0 to 1.5 m/s forward) with precise low-speed tracking, the harder
+  rough terrain plus constant-grade ramps, and the robustness settings of the run
+  task (real leg speed limits, backlash, latency, gain randomization, foot
+  separation). The arms swing as in the walking task; the wrist (``arm_*_5``) is
+  kept near its default by the pose reward. The finger joints are fixed in the
+  model, so the hands are rigid.
+  """
+  cfg = pal_kangaroo_walk_env_cfg(play=play)
+
+  ### ROBOT: hands model (5-DoF arms), keeping the leg actuator changes (speed
+  # limits, backlash, latency) and the collision edits of the walking task. Both
+  # models share the same actuator configs, so only the model is swapped.
+
+  robot_cfg = cfg.scene.entities["robot"]
+  assert robot_cfg.articulation is not None
+  hands_cfg = get_kangaroo_hands_robot_cfg()
+  assert hands_cfg.articulation is not None
+  robot_cfg.spec_fn = hands_cfg.spec_fn
+  present = {a.target_names_expr for a in robot_cfg.articulation.actuators}
+  extra = tuple(
+    a for a in hands_cfg.articulation.actuators if a.target_names_expr not in present
+  )
+  robot_cfg.articulation = replace(
+    robot_cfg.articulation, actuators=robot_cfg.articulation.actuators + extra
+  )
+
+  ### ACTIONS
+
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  joint_pos_action.scale = KANGAROO_HANDS_ACTION_SCALE
+  joint_pos_action.actuator_names = KANGAROO_HANDS_ACTUATOR_NAMES
+
+  return cfg
+
+
 def pal_kangaroo_walk_carry_grippers_env_cfg(
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
