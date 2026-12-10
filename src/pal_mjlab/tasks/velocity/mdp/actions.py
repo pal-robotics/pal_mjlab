@@ -24,12 +24,17 @@ class ArmCommandJointPositionActionCfg(JointPositionActionCfg):
   """
 
   arm_command_name: str = "arm_pose"
+  extra_command_names: tuple[str, ...] = ()
+  """More joint-pose commands handled like the arm command (e.g. the torso posture
+  ``pelvis_pose``): their joints also get the command as offset and a zero
+  residual on reset."""
   init_hold_current_pose: bool = True
   """On reset, set the previous actions to the ones that hold the current joint
   positions (zero residual for the arms), instead of zeros. Matches a switch from
   another controller (e.g. WBC) whose last targets are the current pose: the
   deployer initializes the last action the same way, (q - default) / scale for
-  the non-arm joints and 0 for the arms, so there is no jump at the switch."""
+  the other joints and 0 for the command joints (arms, pelvis), so there is no
+  jump at the switch."""
 
   def build(self, env: ManagerBasedRlEnv) -> ArmCommandJointPositionAction:
     return ArmCommandJointPositionAction(self, env)
@@ -41,16 +46,18 @@ class ArmCommandJointPositionAction(JointPositionAction):
   def __init__(self, cfg: ArmCommandJointPositionActionCfg, env: ManagerBasedRlEnv):
     super().__init__(cfg=cfg, env=env)
     assert isinstance(self._offset, torch.Tensor), "Requires use_default_offset."
-    term = env.command_manager.get_term(cfg.arm_command_name)
-    command_joints = list(term.joint_names)  # type: ignore[attr-defined]
-    missing = [n for n in command_joints if n not in self._target_names]
-    if missing:
-      raise ValueError(f"Arm command joints not in the action: {missing}")
-    self._arm_columns = torch.tensor(
-      [self._target_names.index(n) for n in command_joints],
-      device=self.device,
-      dtype=torch.long,
-    )
+    self._command_columns: dict[str, torch.Tensor] = {}
+    for name in (cfg.arm_command_name, *cfg.extra_command_names):
+      term = env.command_manager.get_term(name)
+      command_joints = list(term.joint_names)  # type: ignore[attr-defined]
+      missing = [n for n in command_joints if n not in self._target_names]
+      if missing:
+        raise ValueError(f"Command '{name}' joints not in the action: {missing}")
+      self._command_columns[name] = torch.tensor(
+        [self._target_names.index(n) for n in command_joints],
+        device=self.device,
+        dtype=torch.long,
+      )
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)
@@ -61,8 +68,10 @@ class ArmCommandJointPositionAction(JointPositionAction):
     assert isinstance(self._offset, torch.Tensor)
     scale = self._scale[ids] if isinstance(self._scale, torch.Tensor) else self._scale
     hold = (q - self._offset[ids]) / scale
-    # Arms: the command (reset after the actions) puts them at the commanded pose.
-    hold[:, self._arm_columns] = 0.0
+    # Command joints: the commands (reset after the actions) put them at the
+    # commanded pose, which is their offset.
+    for columns in self._command_columns.values():
+      hold[:, columns] = 0.0
     self._raw_actions[ids] = hold
     # The action manager zeroed its history right before resetting the terms. This
     # term must be the only one, so its columns are the whole action vector.
@@ -73,7 +82,9 @@ class ArmCommandJointPositionAction(JointPositionAction):
     manager._prev_prev_action[ids] = hold  # noqa: SLF001
 
   def process_actions(self, actions: torch.Tensor) -> None:
-    command = self._env.command_manager.get_command(self.cfg.arm_command_name)
-    assert command is not None and isinstance(self._offset, torch.Tensor)
-    self._offset[:, self._arm_columns] = command
+    assert isinstance(self._offset, torch.Tensor)
+    for name, columns in self._command_columns.items():
+      command = self._env.command_manager.get_command(name)
+      assert command is not None
+      self._offset[:, columns] = command
     super().process_actions(actions)

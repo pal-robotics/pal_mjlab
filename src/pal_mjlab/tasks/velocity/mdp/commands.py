@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -470,3 +471,88 @@ class ArmPoseCommandCfg(CommandTermCfg):
 
   def build(self, env: ManagerBasedRlEnv) -> ArmPoseCommand:
     return ArmPoseCommand(self, env)
+
+
+class JointPoseCommand(CommandTerm):
+  """Per-episode joint posture to hold (e.g. torso yaw/roll left by the WBC).
+
+  At the start of each episode a target is sampled per joint, written to the
+  simulation (the episode starts at that posture) and kept constant for the whole
+  episode. Each joint is sampled from a normal distribution around its default
+  position (``std``) clipped to ``+-limit``, so most targets are close to the
+  default and the extremes are still visited. With the action of
+  :class:`ArmCommandJointPositionActionCfg` (``extra_command_names``) a zero
+  action holds the commanded posture.
+  """
+
+  cfg: JointPoseCommandCfg
+
+  def __init__(self, cfg: JointPoseCommandCfg, env: ManagerBasedRlEnv):
+    super().__init__(cfg, env)
+    self.robot: Entity = env.scene[cfg.entity_name]
+    names = tuple(cfg.joints)
+    joint_ids, _ = self.robot.find_joints(names, preserve_order=True)
+    self.joint_ids = torch.tensor(joint_ids, device=self.device, dtype=torch.long)
+    self.joint_names = names
+    self._std = torch.tensor(
+      [cfg.joints[n][0] for n in names], device=self.device, dtype=torch.float
+    )
+    self._limit = torch.tensor(
+      [cfg.joints[n][1] for n in names], device=self.device, dtype=torch.float
+    )
+    self._default = self.robot.data.default_joint_pos[0, self.joint_ids].clone()
+    self._command = self._default.repeat(self.num_envs, 1)
+    self.metrics["joint_pose_error"] = torch.zeros(self.num_envs, device=self.device)
+
+  @property
+  def command(self) -> torch.Tensor:
+    return self._command
+
+  def _resample_command(self, env_ids: torch.Tensor) -> None:
+    starting = self.command_counter[env_ids] == 0
+    start_ids = env_ids[starting]
+    if len(start_ids) == 0:
+      return
+    noise = torch.randn(len(start_ids), len(self.joint_names), device=self.device)
+    offset = torch.clamp(noise * self._std, -self._limit, self._limit)
+    target = self._default + offset
+    self._command[start_ids] = target
+    self.time_left[start_ids] = float("inf")
+    self.robot.write_joint_position_to_sim(
+      target, joint_ids=self.joint_ids, env_ids=start_ids
+    )
+    self.robot.write_joint_velocity_to_sim(
+      torch.zeros_like(target), joint_ids=self.joint_ids, env_ids=start_ids
+    )
+
+  def _update_command(self, env_ids: torch.Tensor | None) -> None:
+    pass
+
+  def _update_metrics(self) -> None:
+    q = self.robot.data.joint_pos[:, self.joint_ids]
+    self.metrics["joint_pose_error"] = torch.abs(q - self._command).mean(dim=1)
+
+
+@dataclass(kw_only=True)
+class JointPoseCommandCfg(CommandTermCfg):
+  """Configuration of :class:`JointPoseCommand`."""
+
+  entity_name: str = "robot"
+  joints: dict[str, tuple[float, float]] = field(
+    default_factory=lambda: {
+      # Torso yaw: std 15 deg, clipped at +-30 deg.
+      "pelvis_2_joint": (math.radians(15.0), math.radians(30.0)),
+      # Torso roll: kept near upright.
+      "pelvis_1_joint": (0.03, 0.05),
+    }
+  )
+  """Joint name -> (std, limit) of the target offset from the default position."""
+  resampling_time_range: tuple[float, float] = (1.0e9, 1.0e9)
+  """Unused: the posture is sampled once per episode."""
+
+  def __post_init__(self) -> None:
+    if any(std < 0 or lim < 0 for std, lim in self.joints.values()):
+      raise ValueError("std and limit must be non-negative.")
+
+  def build(self, env: ManagerBasedRlEnv) -> JointPoseCommand:
+    return JointPoseCommand(self, env)

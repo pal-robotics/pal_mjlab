@@ -1241,7 +1241,13 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
   twist_cmd = cfg.commands["twist"]
   assert isinstance(twist_cmd, mdp.UniformVelocityCommandCfg)
   twist_cmd.rel_standing_envs = 0.25
-  arm_joints =arm_cmd.library.left_joint_names + arm_cmd.library.right_joint_names
+  arm_joints = arm_cmd.library.left_joint_names + arm_cmd.library.right_joint_names
+  # Torso posture to hold (pelvis_2 yaw, pelvis_1 roll), as left by the WBC: sampled
+  # once per episode, mostly near zero (yaw std 15 deg, clipped at +-30 deg), and
+  # the episode starts there. Without it the default-pose reward pulled the torso
+  # back to zero yaw while standing.
+  pelvis_cmd = mdp.JointPoseCommandCfg()
+  cfg.commands["pelvis_pose"] = pelvis_cmd
 
   ### ACTIONS: arm targets relative to the arm command.
 
@@ -1257,7 +1263,10 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
     actuator_names=KANGAROO_GRIPPERS_ACTUATOR_NAMES,
   )
   cfg.actions["joint_pos"] = mdp.ArmCommandJointPositionActionCfg(
-    **action_kwargs, arm_command_name="arm_pose", init_hold_current_pose=True
+    **action_kwargs,
+    arm_command_name="arm_pose",
+    extra_command_names=("pelvis_pose",),
+    init_hold_current_pose=True,
   )
 
   ### EVENTS: payload matching the carrying mode of the episode.
@@ -1275,8 +1284,8 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
   )
 
   # Start from a standing pose slightly off the default one, as left by the WBC:
-  # +-0.05 rad on leg and pelvis joints, +-2 cm on the leg length (applied after
-  # the default joint reset; the arms are set by the arm command).
+  # +-0.05 rad on leg joints, +-2 cm on the leg length (applied after the default
+  # joint reset; the arms and pelvis are set by their commands).
   cfg.events["lower_body_start_offset"] = EventTermCfg(
     mode="reset",
     func=mdp.reset_joints_by_offset,
@@ -1287,7 +1296,7 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
         "robot",
         joint_names=(
           r"^(?!leg_.*_femur_joint$|leg_.*_knee_joint$|leg_.*_length_joint$)"
-          r"(leg_|pelvis_).*$",
+          r"leg_.*$",
         ),
       ),
     },
@@ -1308,6 +1317,9 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
     cfg.observations[group].terms["arm_command"] = ObservationTermCfg(
       func=mdp.generated_commands, params={"command_name": "arm_pose"}
     )
+    cfg.observations[group].terms["pelvis_command"] = ObservationTermCfg(
+      func=mdp.generated_commands, params={"command_name": "pelvis_pose"}
+    )
   cfg.observations["critic"].terms["payload"] = ObservationTermCfg(
     func=mdp.added_body_mass,
     params={"asset_cfg": SceneEntityCfg("robot", body_names=payload_bodies)},
@@ -1322,6 +1334,13 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
     func=mdp.arm_pose_tracking,
     weight=1.5,
     params={"command_name": "arm_pose", "std": 0.2},
+  )
+  # The torso holds its commanded posture (yaw and roll), standing and walking.
+  # std 0.1 rad: 3 deg of yaw off gives 0.91, 6 deg 0.69.
+  cfg.rewards["pelvis_pose_tracking"] = RewardTermCfg(
+    func=mdp.arm_pose_tracking,
+    weight=1.0,
+    params={"command_name": "pelvis_pose", "std": 0.1},
   )
   # Smooth controller switch: target jumps cost 5x more in the first 0.5 s.
   cfg.rewards["action_rate_after_reset"] = RewardTermCfg(
@@ -1343,14 +1362,15 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
       "asset_cfg": SceneEntityCfg("robot", site_names=("left_foot", "right_foot")),
     },
   )
-  # Default-pose reward on legs and pelvis only (it pulled the arms to default).
+  # Default-pose reward on legs only (it pulled the arms and the torso yaw to the
+  # default; those track their commands).
   pose = cfg.rewards["pose"]
-  lower_body = r"^(?!leg_.*_femur_joint$|leg_.*_knee_joint$)(leg_|pelvis_).*$"
-  pose.params["asset_cfg"].joint_names = (lower_body,)
-  pose.params["std_standing"] = {lower_body: 0.05}
+  legs = r"^(?!leg_.*_femur_joint$|leg_.*_knee_joint$)leg_.*$"
+  pose.params["asset_cfg"].joint_names = (legs,)
+  pose.params["std_standing"] = {legs: 0.05}
   for key in ("std_walking", "std_running"):
     pose.params[key] = {
-      k: v for k, v in pose.params[key].items() if not k.startswith("arm_")
+      k: v for k, v in pose.params[key].items() if not k.startswith(("arm_", "pelvis_"))
     }
   assert all(n.startswith("arm_") for n in arm_joints)
 
