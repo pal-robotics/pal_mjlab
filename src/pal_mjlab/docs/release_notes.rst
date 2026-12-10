@@ -32,6 +32,18 @@ New Features & Tasks
   targets as pal_policy_controller's target_ramp does (off by default).
   (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)
 
+- **Kangaroo full model.** Adds ``pal_kangaroo_full``: the legs with their bars,
+  cranks and ball screws, closed in loops by equality constraints, and the waist
+  driven through its differential, with the 7-DoF arms and grippers (or the
+  4-DoF arms, with ``ARM_DOF``). ``KangarooFullEntity`` reads and writes its
+  state in the joints of the simple model, through the generated transmissions
+  of the legs. ``Mjlab-Flat-Pal-Kangaroo-Full`` stands it on flat ground, with
+  the action in actuator space (screws, arms and the waist's two actuators) and
+  the joint state observed in joint space;
+  ``pal_kangaroo_full_flat_tracking_env_cfg`` is the grippers tracking
+  configuration on it, for a motion command in joint space.
+  (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)
+
 - **Kangaroo tracking: less joint velocity noise.** The Kangaroo tracking tasks
   observe the joint velocities with a noise of 0.05 instead of mjlab's 0.5.
   (`#XXX <https://github.com/pal-robotics/pal_mjlab/pull/XXX>`_)

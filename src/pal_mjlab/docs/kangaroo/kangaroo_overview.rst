@@ -19,6 +19,8 @@ The available model variants are:
 - **Simple**: 4 DoF per arm with a fixed forearm
 - **Hands**: 5 DoF per arm with a Seed Robotics hand
 - **Grippers**: 7 DoF per arm with a gripper
+- **Full**: the closed-chain legs with their screws and the waist's differential,
+  with the arms of the grippers model
 
 The tasks explored here focus mainly on:
 
@@ -96,6 +98,10 @@ type (Flat, Rough, Stairs) and a model variant:
      - Reaching
      - Flat
      - Grippers
+   * - ``Mjlab-Flat-Pal-Kangaroo-Full``
+     - None (stand)
+     - Flat
+     - Full
 
 The tracking tasks do not need a base state estimator on the real robot: the
 actor does not observe ``motion_anchor_pos_b``, ``motion_anchor_ori_b`` or
