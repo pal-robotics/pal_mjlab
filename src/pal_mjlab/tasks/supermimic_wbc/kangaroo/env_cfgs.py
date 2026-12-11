@@ -22,8 +22,11 @@ from pal_mjlab.robots import (
   KANGAROO_ACTUATOR_NAMES,
   KANGAROO_GRIPPERS_ACTION_SCALE,
   KANGAROO_GRIPPERS_ACTUATOR_NAMES,
+  KANGAROO_HANDS_ACTION_SCALE,
+  KANGAROO_HANDS_ACTUATOR_NAMES,
   REGEX_ALL_ACTUATED_JOINTS,
   get_kangaroo_grippers_robot_cfg,
+  get_kangaroo_hands_robot_cfg,
   get_kangaroo_robot_cfg,
   kangaroo_passive_leg_joints,
 )
@@ -71,6 +74,9 @@ GRIPPERS_BODY_NAMES = (
   "arm_right_4_link",
   "arm_right_tip_link",
 )
+# With hands (5-DoF arms, as the grippers' up to the elbow): the link after the elbow is
+# arm_*_4_link; arm_*_tip_link is the unrotated wrist frame, as on the grippers.
+HANDS_BODY_NAMES = GRIPPERS_BODY_NAMES
 
 
 # The bodies of the collision capsules that can touch each other (``self_collisions``),
@@ -86,6 +92,15 @@ SELF_COLLISION_BODIES = (
   ),
 )
 GRIPPERS_SELF_COLLISION_BODIES = (*SELF_COLLISION_BODIES, "arm_left_7_link", "arm_right_7_link")
+# The hands': the forearm capsule (arm_*_5_link) and the thumb's (hand_*_palm_link). The
+# palm is a box, which the geometric self-collision term leaves out.
+HANDS_SELF_COLLISION_BODIES = (
+  *SELF_COLLISION_BODIES,
+  "arm_left_5_link",
+  "arm_right_5_link",
+  "hand_left_palm_link",
+  "hand_right_palm_link",
+)
 
 # The bodies whose height error ends an episode: the feet and the hands. (WBC checks the
 # last arm link; its tip is rigidly attached to it, and among the tracked bodies.)
@@ -140,12 +155,12 @@ JOINT_ARMATURE = {
 JOINT_POS_STD = {
   r"leg_.*_length_joint": 0.03,
   r"leg_.*_[1-5]_joint|pelvis_.*": 0.15,
-  r"arm_.*|gripper_.*": 0.25,
+  r"arm_.*|gripper_.*|hand_.*": 0.25,  # hand_*: the hands' wrist, as the other wrists
 }
 JOINT_VEL_STD = {
   r"leg_.*_length_joint": 0.2,
   r"leg_.*_[1-5]_joint|pelvis_.*": 1.0,
-  r"arm_.*|gripper_.*": 1.5,
+  r"arm_.*|gripper_.*|hand_.*": 1.5,
 }
 
 def _joint_dr(func, ranges: dict) -> EventTermCfg:
@@ -313,5 +328,30 @@ def pal_kangaroo_grippers_flat_supermimic_wbc_env_cfg(
     GRIPPERS_BODY_NAMES, GRIPPERS_SELF_COLLISION_BODIES
   )
   cfg.metrics = _arm_metrics(range(1, 8))
+
+  return cfg
+
+
+def pal_kangaroo_hands_flat_supermimic_wbc_env_cfg(
+  play: bool = False,
+) -> SuperMimicEnvCfg:
+  """PAL Kangaroo with Seed Robotics hands (5-DoF arms, 2-DoF wrist) flat-ground WBC, trained
+  with SuperMimic: the base Kangaroo's, with the hands robot, its arms and wrists, and its
+  forearm and thumb capsules."""
+  cfg = pal_kangaroo_flat_supermimic_wbc_env_cfg(play=play)
+
+  cfg.scene.entities = {"robot": get_kangaroo_hands_robot_cfg()}
+
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  joint_pos_action.scale = KANGAROO_HANDS_ACTION_SCALE
+  joint_pos_action.actuator_names = KANGAROO_HANDS_ACTUATOR_NAMES
+
+  motion_cmd = _motion_cmd(cfg)
+  motion_cmd.body_names = HANDS_BODY_NAMES
+  motion_cmd.robot_type = "Kangaroo_hands"
+
+  cfg.imagination.bodies = _imagination_bodies(HANDS_BODY_NAMES, HANDS_SELF_COLLISION_BODIES)
+  cfg.metrics = _arm_metrics(range(1, 6))
 
   return cfg
