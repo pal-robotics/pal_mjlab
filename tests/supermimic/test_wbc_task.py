@@ -17,8 +17,10 @@ from pal_mjlab.rl.supermimic.supermimic import (
   SuperMimicCfg,
   WorldModelUpdateCfg,
 )
+from pal_mjlab.rl.supermimic.terms import imu_tilt, site_projected_gravity
 from pal_mjlab.tasks.supermimic_wbc.kangaroo.env_cfgs import (
   FEET_BODIES,
+  IMU_SITE,
   pal_kangaroo_grippers_flat_supermimic_wbc_env_cfg,
 )
 from pal_mjlab.tasks.supermimic_wbc.wbc_env_cfg import FAILURE_TERMS
@@ -136,7 +138,20 @@ def test_failures_are_analytic_and_xi_holds_the_randomization(env):
   assert set(heads.failures) == set(FAILURE_TERMS) and heads.all_failures_analytic
   parts = batch_source(env).spec.context_parts
   assert {"friction", "encoder_bias", "com_offset", "frictionloss", "damping",
-          "armature", "body_friction"} <= set(parts)  # fmt: skip
+          "armature", "body_friction", "imu_tilt"} <= set(parts)  # fmt: skip
+
+
+def test_the_policy_reads_gravity_through_the_imu_tilt(env):
+  source = batch_source(env)
+  xi = source.context()
+  tilt = xi[:, source.spec.context_parts["imu_tilt"].columns]
+  torch.testing.assert_close(tilt, imu_tilt(env))
+  assert 0 < tilt.abs().max() <= 0.05
+  b = source.sim()._replace(context=xi)
+  true = site_projected_gravity.imagined(b, IMU_SITE)
+  read = site_projected_gravity.imagined(b, IMU_SITE, biased=True)
+  angle = torch.acos((true * read).sum(-1).clamp(-1, 1))
+  torch.testing.assert_close(angle, tilt.norm(dim=-1), atol=2e-3, rtol=0.05)
 
 
 def test_the_sampler_is_checkpointed(env):

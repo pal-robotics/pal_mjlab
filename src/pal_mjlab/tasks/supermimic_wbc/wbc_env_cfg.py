@@ -93,7 +93,7 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
     ),
     "imu_projected_gravity": ObservationTermCfg(
       func=mdp.site_projected_gravity,
-      params={"site": ""},
+      params={"site": "", "biased": True},  # Through the IMU's mounting error (ξ).
       noise=Unoise(n_min=-0.05, n_max=0.05),
     ),
     "joint_pos": ObservationTermCfg(
@@ -194,6 +194,14 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
       mode="startup",
       func=mdp.dr.encoder_bias,
       params={"asset_cfg": SceneEntityCfg("robot"), "bias_range": (-0.01, 0.01)},
+    ),
+    # The IMU mounted off by a constant roll and pitch (~3 deg each): per-step gravity
+    # noise averages out and does not teach it; the velocity policy, sim-stable, drifted
+    # into a slow lean on the robot. In ξ (``imu_tilt``), so imagination applies it too.
+    "imu_tilt_bias": EventTermCfg(
+      mode="startup",
+      func=mdp.imu_tilt_bias,
+      params={"angle_range": (-0.05, 0.05)},
     ),
     "foot_friction": EventTermCfg(
       mode="startup",

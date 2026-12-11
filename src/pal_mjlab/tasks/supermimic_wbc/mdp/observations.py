@@ -126,8 +126,8 @@ def wbc_context(
   body_friction_asset_cfg: SceneEntityCfg,
 ) -> torch.Tensor:
   """ξ: the WBC task's domain randomization. Foot friction, encoder offsets, torso CoM
-  offset, joint friction loss, damping and armature (``velocity_context``), then the
-  friction of each randomized body geom."""
+  offset, joint friction loss, damping and armature, IMU mounting error
+  (``velocity_context``), then the friction of each randomized body geom."""
   asset: Entity = env.scene[body_friction_asset_cfg.name]
   geoms = asset.indexing.geom_ids[body_friction_asset_cfg.geom_ids]
   friction = env.sim.model.geom_friction[..., geoms, 0]
