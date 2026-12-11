@@ -53,11 +53,15 @@ KNEE_LINKAGE = tuple(
 # kernel keeps the gradient toward the command alive; a heavier linear term makes moving pay.
 TRACK_LIN_WEIGHT = 4.0
 TRACK_LIN_STD = 1.0
-TRACK_YAW_STD = 1.0
+# Yaw has a single kernel, tightened (was 1.0, as the WBC task's velocity kernels: x0.75):
+# a 0.3 rad/s error earned 91%, too little pull for the precision the robot needs.
+TRACK_YAW_STD = 0.75
 # A narrow kernel next to the wide one: the wide one alone barely rewards precision (a
 # 0.5 m/s error still earns 78% of it); a policy that walks drifted off the command.
+# Tightened from 0.25 (sim-stable policies fell on the robot): it keeps pulling at 0.1 m/s
+# (78% there, was 85%); the wide kernel still gives the gradient from far off.
 TRACK_LIN_FINE_WEIGHT = 2.0
-TRACK_LIN_FINE_STD = 0.25
+TRACK_LIN_FINE_STD = 0.2
 # The gait terms, retuned for a gradient method: air time with soft edges (mjlab's hard
 # window gives no gradient) and doubled (PPO: 0.25). Foot clearance is PPO's (-2): lowered
 # to -0.5 to make the first steps cheap, it let a walking policy drag a foot.
@@ -74,9 +78,13 @@ POSTURE_L2_WEIGHT = -0.1
 # leaning cheap, and the policy fell more when standing. Past ~25 deg this kernel fades
 # (45 deg: 23% of its peak gradient), so a quadratic penalty on the tilt (its exponent,
 # |g_xy|², gradient 2 sin(tilt)) pulls a falling robot back: the same split as the
-# linear tracking's fine kernel and the pose's L2 penalty.
+# linear tracking's fine kernel and the pose's L2 penalty. Tightened from PPO's 0.447 for
+# the robot (it fell where sim did not): at 10 deg it earns 78% (was 86%), so small leans
+# are still corrected; tilt_l2 keeps the pull past where it fades.
 UPRIGHT_WEIGHT = 3.0
-UPRIGHT_STD = 0.447
+UPRIGHT_STD = 0.35
+# Smoother actions for the robot (PPO's -0.1, as the WBC task: -0.15).
+ACTION_RATE_WEIGHT = -0.15
 TILT_L2_WEIGHT = -2.0
 
 
@@ -245,6 +253,7 @@ def pal_kangaroo_flat_supermimic_env_cfg(play: bool = False) -> SuperMimicEnvCfg
     weight=POSTURE_L2_WEIGHT,
     params=dict(cfg.rewards["pose"].params),
   )
+  cfg.rewards["action_rate_l2"].weight = ACTION_RATE_WEIGHT
   cfg.rewards["air_time"].weight = AIR_TIME_WEIGHT
   cfg.rewards["foot_clearance"].weight = FOOT_CLEARANCE_WEIGHT
 
