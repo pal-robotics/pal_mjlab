@@ -15,7 +15,8 @@ M5 v1):
 - every reward term is a single definition (``mdp/rewards.py``, the PPO terms' formulas
   and weights); the contact-based ones the batch cannot express are left out:
   ``self_collisions``, ``angular_momentum`` (the passive linkage is not in the state);
-- ξ also holds the randomized joint friction, damping and armature;
+- ξ also holds the randomized joint friction, damping and armature, and the IMU's
+  mounting error (a new randomization: the policy reads gravity through it);
 - the failures imagination can compute are single definitions (tilt, and a collapsed
   root, a new termination), so imagined episodes end where the simulator's would.
 """
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 
+from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -86,6 +88,10 @@ UPRIGHT_STD = 0.35
 # Smoother actions for the robot (PPO's -0.1, as the WBC task: -0.15).
 ACTION_RATE_WEIGHT = -0.15
 TILT_L2_WEIGHT = -2.0
+# The IMU's mounting error, roll and pitch each (rad, ~3 deg): on the robot the policy
+# drifted into a slow lean, standing and walking, as if holding a tilted "upright". The
+# per-step gravity noise (±0.05) averages out and does not teach a constant offset.
+IMU_TILT_RANGE = (-0.05, 0.05)
 
 
 def pal_kangaroo_flat_supermimic_env_cfg(play: bool = False) -> SuperMimicEnvCfg:
@@ -107,6 +113,11 @@ def pal_kangaroo_flat_supermimic_env_cfg(play: bool = False) -> SuperMimicEnvCfg
   if push is not None:
     cfg.events["push_robot"] = dataclasses.replace(push, func=sm_terms.recording_push)
   cfg.auto_reset = play
+  cfg.events["imu_tilt_bias"] = EventTermCfg(
+    mode="startup",
+    func=sm_terms.imu_tilt_bias,
+    params={"angle_range": IMU_TILT_RANGE},
+  )
 
   # -- Metrics: the PPO config's torque metric asks for every joint's actuator, and the
   # passive knee linkage has none (the PPO task fails to build on it too).
@@ -120,7 +131,7 @@ def pal_kangaroo_flat_supermimic_env_cfg(play: bool = False) -> SuperMimicEnvCfg
     ),
     "imu_projected_gravity": ObservationTermCfg(
       func=sm_terms.site_projected_gravity,
-      params={"site": "imu"},
+      params={"site": "imu", "biased": True},
       noise=actor["imu_projected_gravity"].noise,
     ),
     "joint_pos": ObservationTermCfg(

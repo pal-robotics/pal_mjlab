@@ -12,6 +12,7 @@ import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 from pal_mjlab.rl.supermimic.imagination import Batch, ContextPart, imaginable
+from pal_mjlab.rl.supermimic.terms import imu_tilt
 from pal_mjlab.tasks.supermimic.mdp.observations import sim_context
 
 if TYPE_CHECKING:
@@ -37,12 +38,14 @@ def velocity_context(
   dof_asset_cfg: SceneEntityCfg,
 ) -> torch.Tensor:
   """ξ: the motion task's (foot friction, encoder offsets, torso CoM offset), then the
-  randomized joint friction loss, damping and armature of ``dof_asset_cfg``'s joints."""
+  randomized joint friction loss, damping and armature of ``dof_asset_cfg``'s joints, then
+  the IMU's mounting error (roll, pitch; ``terms.imu_tilt_bias``)."""
   parts = [sim_context(env, friction_asset_cfg, bias_asset_cfg, com_asset_cfg)]
   dofs = _dof_ids(env, dof_asset_cfg)
   for name in _DOF_FIELDS:
     value = getattr(env.sim.model, name)
     parts.append(value.expand(env.num_envs, value.shape[-1])[:, dofs])
+  parts.append(imu_tilt(env))
   return torch.cat(parts, dim=-1)
 
 
@@ -73,6 +76,7 @@ def _velocity_context_layout(
     key = name.removeprefix("dof_")
     layout[key] = ContextPart(slice(start, start + len(joints)), joints)
     start += len(joints)
+  layout["imu_tilt"] = ContextPart(slice(start, start + 2))
   return layout
 
 

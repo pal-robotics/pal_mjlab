@@ -13,6 +13,7 @@ from pal_mjlab.rl.supermimic.supermimic import (
   SuperMimicCfg,
   WorldModelUpdateCfg,
 )
+from pal_mjlab.rl.supermimic.terms import imu_tilt, site_projected_gravity
 from pal_mjlab.tasks.supermimic_velocity.env_cfgs import (
   pal_kangaroo_flat_supermimic_env_cfg,
 )
@@ -57,6 +58,22 @@ def test_the_state_is_the_action_joints_and_xi_holds_the_joint_randomization(env
   dofs = env.scene["robot"].indexing.joint_v_adr[parts["damping"].joint_ids]
   damping = model.dof_damping.expand(env.num_envs, model.dof_damping.shape[-1])[:, dofs]
   torch.testing.assert_close(xi[:, parts["damping"].columns], damping)
+
+
+def test_xi_holds_the_imu_tilt_the_policy_reads_gravity_through(env):
+  source = batch_source(env)
+  tilt = imu_tilt(env)
+  assert tilt.abs().max() > 0  # sampled at startup
+  assert tilt.abs().max() <= 0.05
+  xi = source.context()
+  torch.testing.assert_close(xi[:, source.spec.context_parts["imu_tilt"].columns], tilt)
+  b = source.sim()._replace(context=xi)
+  true = site_projected_gravity.imagined(b, "imu")
+  read = site_projected_gravity.imagined(b, "imu", biased=True)
+  # A rotation: unit length kept, the reading off by the mounting error.
+  torch.testing.assert_close(read.norm(dim=-1), torch.ones(env.num_envs, device=read.device))
+  angle = torch.acos((true * read).sum(-1).clamp(-1, 1))
+  torch.testing.assert_close(angle, tilt.norm(dim=-1), atol=2e-3, rtol=0.05)
 
 
 def test_train_launches(tmp_path, monkeypatch):
