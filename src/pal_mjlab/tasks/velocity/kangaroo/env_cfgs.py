@@ -51,6 +51,7 @@ from pal_mjlab.robots import (
   get_kangaroo_robot_cfg,
 )
 from pal_mjlab.tasks.velocity import mdp
+from pal_mjlab.tasks.velocity.mdp.arm_poses import ArmPoseLibraryCfg
 from pal_mjlab.terrains import BoxStraightStairsTerrainCfg, HfConstantRampTerrainCfg
 
 # Hip roll backlash measured on the real robot: ~2 cm of free lateral foot motion
@@ -1182,58 +1183,22 @@ def pal_kangaroo_walk_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   return cfg
 
 
-def pal_kangaroo_walk_carry_grippers_env_cfg(
-  play: bool = False,
-) -> ManagerBasedRlEnvCfg:
-  """Create PAL Robotics KANGAROO (7-DoF arms, grippers) walk-while-carrying config.
+def _add_walk_carry(
+  cfg: ManagerBasedRlEnvCfg,
+  library: ArmPoseLibraryCfg,
+  payload_bodies: tuple[str, str],
+) -> None:
+  """Turn a walking config into walk-while-carrying (see the configs below).
 
-  The walking task (speeds, terrain, ramps, robustness), on the grippers model,
-  with the arms holding a commanded pose instead of swinging. The default use
-  case is walking while holding a box with both arms (up to 5 kg) or a small
-  object in one hand:
-
-  - Arm pose command (``arm_pose``): per episode a carrying mode (box, one hand
-    left/right, or free arms), starting with the arms at a pose of that mode and
-    moving smoothly to new poses of the same mode every 4-8 s. Poses come from a
-    library of collision-free poses (forward kinematics, see ``arm_poses``).
-  - Arm actions are residuals around the commanded pose (zero action holds it).
-    On the robot, the deployer must add the arm command to the arm actions the
-    same way, and feed the command to the policy.
-  - Payload: 0-5 kg split between both wrists for the box, 0-1 kg in the holding
-    hand for one-hand poses, nothing for free arms.
-  - Rewards: arm pose tracking replaces the arm swing; the default-pose reward
-    only covers legs and pelvis.
-
-  Controller switch (WBC teleoperation -> this policy -> back to WBC): the
-  episode starts standing, with legs and pelvis slightly off their default pose
-  and the arms at the commanded pose; 70 % of the episodes keep that arm pose for
-  the whole episode (as on the robot, where the command is the pose left by the
-  WBC). The previous action starts at the one holding the current pose, and
-  target jumps are penalized more during the first 0.5 s. On the robot, at the
-  switch: arm command = arm joint positions (or the WBC arm targets), kept
-  constant; last action = (q - default) / scale for legs and pelvis, 0 for arms.
+  ``library``: arm pose library of the robot model; ``payload_bodies``: (left,
+  right) bodies where the carried mass is added. The robot entity and the
+  ``joint_pos`` action (scale, actuator names) must already be those of the arm
+  model.
   """
-  cfg = pal_kangaroo_walk_env_cfg(play=play)
-
-  ### ROBOT: grippers model (7-DoF arms), keeping the leg actuator changes.
-
-  robot_cfg = cfg.scene.entities["robot"]
-  assert robot_cfg.articulation is not None
-  grippers_cfg = get_kangaroo_grippers_robot_cfg()
-  assert grippers_cfg.articulation is not None
-  robot_cfg.spec_fn = grippers_cfg.spec_fn
-  present = {a.target_names_expr for a in robot_cfg.articulation.actuators}
-  extra = tuple(
-    a for a in grippers_cfg.articulation.actuators if a.target_names_expr not in present
-  )
-  robot_cfg.articulation = replace(
-    robot_cfg.articulation, actuators=robot_cfg.articulation.actuators + extra
-  )
-
   ### COMMANDS
 
   arm_cmd = mdp.ArmPoseCommandCfg(
-    resampling_time_range=(4.0, 8.0), static_episode_prob=0.7
+    resampling_time_range=(4.0, 8.0), static_episode_prob=0.7, library=library
   )
   cfg.commands["arm_pose"] = arm_cmd
   # More zero-velocity commands (10 % -> 25 % of the resamples): standing still
@@ -1258,10 +1223,6 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
     for f in fields(joint_pos_action)
     if f.init
   }
-  action_kwargs.update(
-    scale=KANGAROO_GRIPPERS_ACTION_SCALE,
-    actuator_names=KANGAROO_GRIPPERS_ACTUATOR_NAMES,
-  )
   cfg.actions["joint_pos"] = mdp.ArmCommandJointPositionActionCfg(
     **action_kwargs,
     arm_command_name="arm_pose",
@@ -1271,7 +1232,6 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
 
   ### EVENTS: payload matching the carrying mode of the episode.
 
-  payload_bodies = ("arm_left_7_link", "arm_right_7_link")
   cfg.events["carry_payload"] = EventTermCfg(
     mode="reset",
     func=mdp.randomize_carry_payload,
@@ -1374,6 +1334,85 @@ def pal_kangaroo_walk_carry_grippers_env_cfg(
     }
   assert all(n.startswith("arm_") for n in arm_joints)
 
+
+def pal_kangaroo_walk_carry_grippers_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Create PAL Robotics KANGAROO (7-DoF arms, grippers) walk-while-carrying config.
+
+  The walking task (speeds, terrain, ramps, robustness), on the grippers model,
+  with the arms holding a commanded pose instead of swinging. The default use
+  case is walking while holding a box with both arms (up to 5 kg) or a small
+  object in one hand:
+
+  - Arm pose command (``arm_pose``): per episode a carrying mode (box, one hand
+    left/right, or free arms), starting with the arms at a pose of that mode and
+    moving smoothly to new poses of the same mode every 4-8 s. Poses come from a
+    library of collision-free poses (forward kinematics, see ``arm_poses``).
+  - Arm actions are residuals around the commanded pose (zero action holds it).
+    On the robot, the deployer must add the arm command to the arm actions the
+    same way, and feed the command to the policy.
+  - Payload: 0-5 kg split between both wrists for the box, 0-1 kg in the holding
+    hand for one-hand poses, nothing for free arms.
+  - Rewards: arm pose tracking replaces the arm swing; the default-pose reward
+    only covers legs and pelvis.
+
+  Controller switch (WBC teleoperation -> this policy -> back to WBC): the
+  episode starts standing, with legs and pelvis slightly off their default pose
+  and the arms at the commanded pose; 70 % of the episodes keep that arm pose for
+  the whole episode (as on the robot, where the command is the pose left by the
+  WBC). The previous action starts at the one holding the current pose, and
+  target jumps are penalized more during the first 0.5 s. On the robot, at the
+  switch: arm command = arm joint positions (or the WBC arm targets), kept
+  constant; last action = (q - default) / scale for legs and pelvis, 0 for arms.
+  """
+  cfg = pal_kangaroo_walk_env_cfg(play=play)
+
+  ### ROBOT: grippers model (7-DoF arms), keeping the leg actuator changes.
+
+  robot_cfg = cfg.scene.entities["robot"]
+  assert robot_cfg.articulation is not None
+  grippers_cfg = get_kangaroo_grippers_robot_cfg()
+  assert grippers_cfg.articulation is not None
+  robot_cfg.spec_fn = grippers_cfg.spec_fn
+  present = {a.target_names_expr for a in robot_cfg.articulation.actuators}
+  extra = tuple(
+    a for a in grippers_cfg.articulation.actuators if a.target_names_expr not in present
+  )
+  robot_cfg.articulation = replace(
+    robot_cfg.articulation, actuators=robot_cfg.articulation.actuators + extra
+  )
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  joint_pos_action.scale = KANGAROO_GRIPPERS_ACTION_SCALE
+  joint_pos_action.actuator_names = KANGAROO_GRIPPERS_ACTUATOR_NAMES
+
+  # Payload at the wrists.
+  _add_walk_carry(
+    cfg,
+    library=mdp.kangaroo_grippers_arm_pose_library(),
+    payload_bodies=("arm_left_7_link", "arm_right_7_link"),
+  )
+  return cfg
+
+
+def pal_kangaroo_walk_carry_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Create PAL Robotics KANGAROO (4-DoF arms, fake forearm) walk-while-carrying config.
+
+  Same task as :func:`pal_kangaroo_walk_carry_grippers_env_cfg` on the default
+  4-DoF arm model of the walking task (no robot swap): the arm pose library uses
+  the forearm tips as grasp points (a box held between both forearm tips, a small
+  object at one tip), and the payload is added at the tips
+  (``arm_*_tip_link``). 4 joints per arm leave fewer distinct box poses than the
+  7-DoF arms (the mirrored right arm gets per-joint noise, so the library still
+  has variety).
+  """
+  cfg = pal_kangaroo_walk_env_cfg(play=play)
+  _add_walk_carry(
+    cfg,
+    library=mdp.kangaroo_arm_pose_library(),
+    payload_bodies=("arm_left_tip_link", "arm_right_tip_link"),
+  )
   return cfg
 
 

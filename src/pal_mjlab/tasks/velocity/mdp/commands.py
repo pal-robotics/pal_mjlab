@@ -421,7 +421,7 @@ class ArmPoseCommand(CommandTerm):
     self.metrics["arm_pose_error"] = error
 
 
-def _kangaroo_grippers_library() -> ArmPoseLibraryCfg:
+def kangaroo_grippers_arm_pose_library() -> ArmPoseLibraryCfg:
   return ArmPoseLibraryCfg(
     left_joint_names=tuple(f"arm_left_{i}_joint" for i in range(1, 8)),
     right_joint_names=tuple(f"arm_right_{i}_joint" for i in range(1, 8)),
@@ -433,6 +433,22 @@ def _kangaroo_grippers_library() -> ArmPoseLibraryCfg:
       "gripper_right_fingertip_left_link",
       "gripper_right_fingertip_right_link",
     ),
+  )
+
+
+def kangaroo_arm_pose_library() -> ArmPoseLibraryCfg:
+  """Pose library of the 4-DoF arm model with the fake forearm (no gripper).
+
+  The grasp point is the forearm tip (``arm_*_tip_link``): a box is held between
+  both forearm tips, a small object at one tip.
+  """
+  return ArmPoseLibraryCfg(
+    left_joint_names=tuple(f"arm_left_{i}_joint" for i in range(1, 5)),
+    right_joint_names=tuple(f"arm_right_{i}_joint" for i in range(1, 5)),
+    left_grasp_bodies=("arm_left_tip_link",),
+    right_grasp_bodies=("arm_right_tip_link",),
+    left_arm_body_prefixes=("arm_left_",),
+    right_arm_body_prefixes=("arm_right_",),
   )
 
 
@@ -455,7 +471,7 @@ class ArmPoseCommandCfg(CommandTermCfg):
       "one_hand_right": 0.2,
     }
   )
-  library: ArmPoseLibraryCfg = field(default_factory=_kangaroo_grippers_library)
+  library: ArmPoseLibraryCfg = field(default_factory=kangaroo_grippers_arm_pose_library)
   seed: int = 0
   """Seed of the pose library (the same library for every run)."""
 

@@ -328,10 +328,26 @@ def build_arm_pose_library(
     new_right = np.clip(signs * left, fk.range["right"][:, 0], fk.range["right"][:, 1])
     return np.concatenate([new_left, new_right], axis=1)
 
+  def valid_one_hand_right(poses: np.ndarray) -> np.ndarray:
+    # The model may not be exactly symmetric (e.g. the 4-DoF forearm tips differ
+    # by 3 cm): re-check the swapped poses and drop those no longer valid.
+    keep = []
+    for q in poses:
+      ok, pl, pr = fk.evaluate(q[:n], q[n:])
+      keep.append(
+        ok
+        and fk.clear_of_legs(pl)
+        and fk.clear_of_legs(pr)
+        and cfg.hand_region.contains(pr[None])[0]
+      )
+    if not any(keep):
+      raise RuntimeError("No valid mirrored one-hand pose.")
+    return poses[np.array(keep)]
+
   return {
     "box": box,
     "one_hand_left": one_hand_left,
-    "one_hand_right": swap_sides(one_hand_left),
+    "one_hand_right": valid_one_hand_right(swap_sides(one_hand_left)),
     "free": free,
     "mirror_signs": signs,
   }
