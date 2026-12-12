@@ -822,6 +822,17 @@ def pal_kangaroo_leg_and_pelvis_control_only_rough_env_cfg(
   return _leg_and_pelvis_control_only(pal_kangaroo_rough_env_cfg(play), play)
 
 
+def pal_kangaroo_grippers_leg_and_pelvis_control_only_flat_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Grippers (7 DoF per arm) counterpart of ``pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg``.
+
+  The policy drives legs + pelvis only; the 7-DoF arms are driven by
+  differential-IK hand position commands on the ``ee_left``/``ee_right`` sites.
+  """
+  return _leg_and_pelvis_control_only(pal_kangaroo_grippers_flat_env_cfg(play), play)
+
+
 def _leg_and_pelvis_control_only(
   cfg: ManagerBasedRlEnvCfg, play: bool
 ) -> ManagerBasedRlEnvCfg:
