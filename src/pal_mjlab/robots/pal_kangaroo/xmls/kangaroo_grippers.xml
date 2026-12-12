@@ -385,6 +385,53 @@
     <exclude body1="arm_right_7_link" body2="gripper_right_fingertip_left_link"/>
     <exclude body1="arm_right_7_link" body2="gripper_right_fingertip_right_link"/>
     <exclude body1="arm_right_4_link" body2="arm_right_7_link"/>
+
+    <!-- arms vs pelvis/legs (same as kangaroo.xml) -->
+    <exclude body1="arm_left_4_link" body2="pelvis_2_link"/>
+    <exclude body1="arm_right_4_link" body2="pelvis_2_link"/>
+    <exclude body1="arm_left_7_link" body2="pelvis_2_link"/>
+    <exclude body1="arm_right_7_link" body2="pelvis_2_link"/>
+
+    <exclude body1="arm_left_4_link" body2="leg_left_femur_link"/>
+    <exclude body1="arm_left_4_link" body2="leg_right_femur_link"/>
+    <exclude body1="arm_left_4_link" body2="leg_left_1_link"/>
+    <exclude body1="arm_left_4_link" body2="leg_right_1_link"/>
+    <exclude body1="arm_left_7_link" body2="leg_left_femur_link"/>
+    <exclude body1="arm_left_7_link" body2="leg_right_femur_link"/>
+    <exclude body1="arm_left_7_link" body2="leg_left_1_link"/>
+    <exclude body1="arm_left_7_link" body2="leg_right_1_link"/>
+
+    <exclude body1="arm_right_4_link" body2="leg_right_femur_link"/>
+    <exclude body1="arm_right_4_link" body2="leg_left_femur_link"/>
+    <exclude body1="arm_right_4_link" body2="leg_left_1_link"/>
+    <exclude body1="arm_right_4_link" body2="leg_right_1_link"/>
+    <exclude body1="arm_right_7_link" body2="leg_right_femur_link"/>
+    <exclude body1="arm_right_7_link" body2="leg_left_femur_link"/>
+    <exclude body1="arm_right_7_link" body2="leg_left_1_link"/>
+    <exclude body1="arm_right_7_link" body2="leg_right_1_link"/>
+
+    <!-- gripper fingertips vs pelvis/legs -->
+    <exclude body1="gripper_left_fingertip_left_link" body2="pelvis_2_link"/>
+    <exclude body1="gripper_left_fingertip_left_link" body2="leg_left_femur_link"/>
+    <exclude body1="gripper_left_fingertip_left_link" body2="leg_right_femur_link"/>
+    <exclude body1="gripper_left_fingertip_left_link" body2="leg_left_1_link"/>
+    <exclude body1="gripper_left_fingertip_left_link" body2="leg_right_1_link"/>
+    <exclude body1="gripper_left_fingertip_right_link" body2="pelvis_2_link"/>
+    <exclude body1="gripper_left_fingertip_right_link" body2="leg_left_femur_link"/>
+    <exclude body1="gripper_left_fingertip_right_link" body2="leg_right_femur_link"/>
+    <exclude body1="gripper_left_fingertip_right_link" body2="leg_left_1_link"/>
+    <exclude body1="gripper_left_fingertip_right_link" body2="leg_right_1_link"/>
+
+    <exclude body1="gripper_right_fingertip_left_link" body2="pelvis_2_link"/>
+    <exclude body1="gripper_right_fingertip_left_link" body2="leg_left_femur_link"/>
+    <exclude body1="gripper_right_fingertip_left_link" body2="leg_right_femur_link"/>
+    <exclude body1="gripper_right_fingertip_left_link" body2="leg_left_1_link"/>
+    <exclude body1="gripper_right_fingertip_left_link" body2="leg_right_1_link"/>
+    <exclude body1="gripper_right_fingertip_right_link" body2="pelvis_2_link"/>
+    <exclude body1="gripper_right_fingertip_right_link" body2="leg_left_femur_link"/>
+    <exclude body1="gripper_right_fingertip_right_link" body2="leg_right_femur_link"/>
+    <exclude body1="gripper_right_fingertip_right_link" body2="leg_left_1_link"/>
+    <exclude body1="gripper_right_fingertip_right_link" body2="leg_right_1_link"/>
   </contact>
 
   <sensor>
