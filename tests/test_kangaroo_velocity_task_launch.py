@@ -11,6 +11,7 @@ from mjlab.tasks.registry import list_tasks
 KANGAROO_VELOCITY_TASKS = (
   "Mjlab-Velocity-Flat-Pal-Kangaroo",
   "Mjlab-Velocity-Flat-Pal-Kangaroo-Grippers",
+  "Mjlab-Velocity-Flat-Pal-Kangaroo-Grippers-Leg-Pelvis-Actuated",
   "Mjlab-Velocity-Flat-Pal-Kangaroo-Hands",
   "Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Actuated",
   "Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Actuated",
