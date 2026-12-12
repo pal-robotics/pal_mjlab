@@ -833,6 +833,15 @@ def pal_kangaroo_grippers_leg_and_pelvis_control_only_flat_env_cfg(
   return _leg_and_pelvis_control_only(pal_kangaroo_grippers_flat_env_cfg(play), play)
 
 
+def pal_kangaroo_grippers_leg_and_pelvis_control_only_rough_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Rough terrain counterpart of ``pal_kangaroo_grippers_leg_and_pelvis_control_only_flat_env_cfg``."""
+  cfg = pal_kangaroo_rough_env_cfg(play)
+  cfg.scene.entities = {"robot": get_kangaroo_grippers_robot_cfg()}
+  return _leg_and_pelvis_control_only(cfg, play)
+
+
 def _leg_and_pelvis_control_only(
   cfg: ManagerBasedRlEnvCfg, play: bool
 ) -> ManagerBasedRlEnvCfg:
