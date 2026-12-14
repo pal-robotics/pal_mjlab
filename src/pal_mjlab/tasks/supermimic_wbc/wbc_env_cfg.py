@@ -215,14 +215,18 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
         "shared_random": True,  # All foot geoms share the same friction.
       },
     ),
-    # The drives deliver less (or more) than the model's PD gains and torque limits.
+    # The drives deliver less (or more) than the model's PD gains and torque limits. Mostly
+    # all the legs together, and rather less: with every leg gain at half, a policy trained
+    # on +-20% per joint stands, then leans and steps forward once the arms reach ahead, as
+    # on the robot. Total gain factors: 0.54 to 1.32.
     "actuator_strength": EventTermCfg(
       mode="startup",
       func=mdp.actuator_strength,
       params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=()),
-        "kp_range": (0.8, 1.2),
-        "kd_range": (0.8, 1.2),
+        "shared_gain_range": (0.6, 1.2),
+        "kp_range": (0.9, 1.1),
+        "kd_range": (0.9, 1.1),
         "effort_range": (0.8, 1.2),
       },
     ),

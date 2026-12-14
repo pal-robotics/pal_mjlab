@@ -36,10 +36,15 @@ def actuator_strength(
   kd_range: tuple[float, float],
   effort_range: tuple[float, float],
   asset_cfg: SceneEntityCfg,
+  shared_gain_range: tuple[float, float] = (1.0, 1.0),
 ) -> None:
   """Scale the PD gains and the torque limit of each joint's position actuator by factors
-  drawn per env and joint. Chosen by joint: mjlab's ``dr.pd_gains`` and
-  ``dr.effort_limits`` index actuator groups, not the actuators ``actuator_names`` finds."""
+  drawn per env and joint. ``shared_gain_range``: one more factor per env, on the kp and kd
+  of all the joints together, as drives that all deliver less torque than commanded:
+  independent factors average out over the joints and never give it.
+
+  Chosen by joint: mjlab's ``dr.pd_gains`` and ``dr.effort_limits`` index actuator groups,
+  not the actuators ``actuator_names`` finds."""
   if env_ids is None:
     env_ids = torch.arange(env.num_envs, device=env.device)
   rows = env_ids.to(env.device, dtype=torch.long)[:, None]
@@ -49,6 +54,8 @@ def actuator_strength(
     torch.empty(shape, device=env.device).uniform_(*r)
     for r in (kp_range, kd_range, effort_range)
   )
+  shared = torch.empty((len(env_ids), 1), device=env.device).uniform_(*shared_gain_range)
+  kp, kd = kp * shared, kd * shared
   model, default = env.sim.model, env.sim.get_default_field
   gain, bias = default("actuator_gainprm")[ctrl], default("actuator_biasprm")[ctrl]
   force = default("actuator_forcerange")[ctrl]

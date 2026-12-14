@@ -175,14 +175,18 @@ def test_the_leg_drives_strength_is_randomized_and_in_xi(env):
   drive = {a.target.split("/")[-1]: a.id for a in robot.spec.actuators}
   ids = [drive[j] for j in legs]
   others = [i for i in range(nominal.nu) if i not in ids]
-  for part, field, column in (
-    ("kp_scale", "actuator_gainprm", 0),
-    ("kd_scale", "actuator_biasprm", 2),
-    ("effort_scale", "actuator_forcerange", 1),
+  gains = (0.6 * 0.9, 1.2 * 1.1)  # the env's shared factor times the joint's
+  for part, field, column, (low, high) in (
+    ("kp_scale", "actuator_gainprm", 0, gains),
+    ("kd_scale", "actuator_biasprm", 2, gains),
+    ("effort_scale", "actuator_forcerange", 1, (0.8, 1.2)),
   ):
     default = torch.tensor(getattr(nominal, field)[:, column], device=env.device).float()
     scale = getattr(model, field)[..., column] / default
-    assert (scale[:, ids] >= 0.8 - 1e-5).all() and (scale[:, ids] <= 1.2 + 1e-5).all()
+    assert (scale[:, ids] >= low - 1e-5).all() and (scale[:, ids] <= high + 1e-5).all()
+    if part != "effort_scale":  # an env's joints share a factor: within +-10% of it
+      ratio = scale[:, ids].amax(dim=1) / scale[:, ids].amin(dim=1)
+      assert (ratio <= 1.1 / 0.9 + 1e-4).all()
     assert (scale[:, ids].std(dim=0) > 0).all()
     torch.testing.assert_close(scale[:, others], torch.ones_like(scale[:, others]))
     torch.testing.assert_close(xi[:, parts[part].columns], scale[:, ids])
