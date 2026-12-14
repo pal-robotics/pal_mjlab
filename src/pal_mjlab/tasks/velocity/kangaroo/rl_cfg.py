@@ -69,3 +69,17 @@ def pal_kangaroo_walk_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
   cfg = pal_kangaroo_ppo_runner_cfg()
   cfg.max_iterations = 20_000
   return cfg
+
+
+def pal_kangaroo_walk_carry_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
+  """RL runner configuration for the walk-while-carrying tasks.
+
+  As the walking runner, with half the entropy bonus (0.005). With 28 actions (7-DoF
+  arms) the bonus kept the action noise high (std 0.6-0.8 on the legs and ~1.0 on
+  the arms after 26000 iterations, vs 0.46-0.65 on the legs of the 4-DoF run
+  policy) and growing at every fine-tune; the policy learned a defensive gait of
+  short fast steps under that noise.
+  """
+  cfg = pal_kangaroo_walk_ppo_runner_cfg()
+  cfg.algorithm.entropy_coef = 0.005
+  return cfg

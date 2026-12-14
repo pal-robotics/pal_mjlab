@@ -1204,8 +1204,17 @@ def _add_walk_carry(
   # More zero-velocity commands (10 % -> 25 % of the resamples): standing still
   # holding a box, at the WBC switch and between walks, is a main use case.
   twist_cmd = cfg.commands["twist"]
-  assert isinstance(twist_cmd, mdp.UniformVelocityCommandCfg)
+  assert isinstance(twist_cmd, mdp.SpeedCoupledVelocityCommandCfg)
   twist_cmd.rel_standing_envs = 0.25
+  # Turning on the spot (15 % of the resamples before the standing override): with
+  # x, y and yaw sampled independently it was almost never trained, and the 7-DoF
+  # policy did not turn at all on a pure 0.5 rad/s command.
+  twist_cmd.rel_turn_in_place_envs = 0.15
+  # Straight backward (15 %), as the forward-only envs (20 %) for forward: walking
+  # backward was unstable on the robot, and in simulation the 7-DoF policy shuffled
+  # with 0.05 s micro-steps at -0.3 m/s (reaching -0.17 m/s) and had the hardest
+  # touchdowns at -0.6 m/s.
+  twist_cmd.rel_backward_envs = 0.15
   arm_joints = arm_cmd.library.left_joint_names + arm_cmd.library.right_joint_names
   # Torso posture to hold (pelvis_2 yaw, pelvis_1 roll), as left by the WBC: sampled
   # once per episode, mostly near zero (yaw std 15 deg, clipped at +-30 deg), and
@@ -1213,6 +1222,41 @@ def _add_walk_carry(
   # back to zero yaw while standing.
   pelvis_cmd = mdp.JointPoseCommandCfg()
   cfg.commands["pelvis_pose"] = pelvis_cmd
+
+  ### TERRAIN: easier than the walking task.
+
+  # Carrying a box (feet not visible, payload up to 5 kg on the 7-DoF wrists) the
+  # robot walks on floors, thresholds, cables and gentle ramps, not on the walking
+  # task's rubble. The 7-DoF policies ended 3-5x more episodes on a knee/femur
+  # contact than the 4-DoF run policy (street-level terrain), and the curriculum
+  # kept them at the level where they stumble. Same sub-terrains, heights at
+  # difficulty 1 about 2/3 of the walking task (below the rough task), ramps up to
+  # 0.2 (11 deg) instead of 0.3, and twice as much flat ground.
+  assert cfg.scene.terrain is not None
+  terrain_generator = cfg.scene.terrain.terrain_generator
+  assert terrain_generator is not None
+  t = terrain_generator.sub_terrains
+  terrain_generator.sub_terrains = {
+    "flat": replace(t["flat"], proportion=0.2),
+    "pebbles": replace(t["pebbles"], proportion=0.1, box_height_range=(0.02, 0.04)),
+    "random_boxes": replace(
+      t["random_boxes"], proportion=0.15, box_height_range=(0.02, 0.10)
+    ),
+    "random_grid_fine": replace(
+      t["random_grid_fine"], proportion=0.1, grid_height_range=(0.01, 0.035)
+    ),
+    "random_grid_coarse": replace(
+      t["random_grid_coarse"], proportion=0.1, grid_height_range=(0.01, 0.06)
+    ),
+    "hf_discrete_obstacles": replace(
+      t["hf_discrete_obstacles"], proportion=0.1, obstacle_height_range=(0.01, 0.05)
+    ),
+    "perlin_noise": replace(
+      t["perlin_noise"], proportion=0.05, height_range=(0.02, 0.15)
+    ),
+    "ramp_down": replace(t["ramp_down"], proportion=0.1, slope_range=(0.0, 0.2)),
+    "ramp_up": replace(t["ramp_up"], proportion=0.1, slope_range=(0.0, 0.2)),
+  }
 
   ### ACTIONS: arm targets relative to the arm command.
 
@@ -1322,6 +1366,57 @@ def _add_walk_carry(
       "asset_cfg": SceneEntityCfg("robot", site_names=("left_foot", "right_foot")),
     },
   )
+  # Gait: no fast stepping or stomping, and turning on command. Measured on flat
+  # ground with the 7-DoF policy (carry_height_arms_pelvis, iteration 25997) vs the
+  # 4-DoF run policy: 4.0-4.8 landings/s with 0.17-0.25 s swings (4-DoF: ~3/s,
+  # 0.27-0.35 s), micro-steps of 0.05 s at -0.3 m/s (0.17 m/s reached), 75-88 % of
+  # touchdowns faster than 0.5 m/s downward, and no turning at all on a pure
+  # 0.5 rad/s command (0.68 rad/s on 1.0).
+  # - Air time paid at touchdown, relative to a 0.35 s swing (capped at 0.5 s): the
+  #   per-step window reward also paid a cadence of short steps.
+  air_time_params = cfg.rewards["air_time"].params
+  del cfg.rewards["air_time"]
+  cfg.rewards["air_time_landing"] = RewardTermCfg(
+    func=mdp.feet_air_time_landing,
+    weight=1.0,
+    params={
+      "sensor_name": air_time_params["sensor_name"],
+      "command_name": "twist",
+      "target_air_time": 0.35,
+      "max_air_time": 0.5,
+      "command_threshold": 0.1,
+      "gate_start_speed": air_time_params["gate_start_speed"],
+      "gate_full_speed": air_time_params["gate_full_speed"],
+    },
+  )
+  # - Stomping: squared downward foot speed at touchdown (1.2 m/s at 4 landings/s
+  #   costs ~0.6 per second, 0.5 m/s at 3 landings/s ~0.08).
+  cfg.rewards["feet_touchdown_velocity"] = RewardTermCfg(
+    func=mdp.feet_touchdown_velocity,
+    weight=-0.1,
+    params={
+      "sensor_name": air_time_params["sensor_name"],
+      "asset_cfg": SceneEntityCfg("robot", site_names=("left_foot", "right_foot")),
+      "max_sq": 4.0,
+    },
+  )
+  # - Precise yaw-rate tracking on a stride-averaged yaw rate (sigma 0.15 rad/s),
+  #   next to the wide instantaneous term, as for the linear velocity.
+  cfg.rewards["track_angular_velocity_precise"] = RewardTermCfg(
+    func=mdp.track_angular_velocity_filtered,
+    weight=1.5,
+    params={
+      "command_name": "twist",
+      "std": 0.15,
+      "std_per_radps": 0.1,
+      "time_constant": 0.5,
+    },
+  )
+  # - Angular momentum: roll/pitch only. The vertical component penalized turning
+  #   itself, and the yaw inertia while carrying is ~40 % higher on the 7-DoF model
+  #   (4.7 vs 3.3 kg m^2 with a 5 kg box).
+  cfg.rewards["angular_momentum"].func = mdp.angular_momentum_xy_penalty
+
   # Default-pose reward on legs only (it pulled the arms and the torso yaw to the
   # default; those track their commands).
   pose = cfg.rewards["pose"]

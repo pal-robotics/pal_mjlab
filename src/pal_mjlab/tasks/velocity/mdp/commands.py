@@ -249,6 +249,37 @@ class SpeedCoupledVelocityCommand(UniformVelocityCommand):
     self.vel_command_b[env_ids, 2] *= scale
     self.vel_command_w[env_ids, 1] *= scale
     self.vel_command_w[env_ids, 2] *= scale
+    turn_p = self.cfg.rel_turn_in_place_envs
+    back_p = self.cfg.rel_backward_envs
+    if turn_p + back_p > 0.0:
+      u = torch.rand(len(env_ids), device=self.device)
+      turn_ids = env_ids[u < turn_p]
+      back_ids = env_ids[(u >= turn_p) & (u < turn_p + back_p)]
+      lo = self.cfg.ranges.lin_vel_x[0]
+      min_speed = self.cfg.backward_min_speed
+      if len(back_ids) > 0 and -lo > min_speed:
+        # Straight backward (the counterpart of the forward-only envs).
+        speed = torch.empty(len(back_ids), device=self.device).uniform_(min_speed, -lo)
+        self.vel_command_b[back_ids, 0] = -speed
+        self.vel_command_b[back_ids, 1:] = 0.0
+        self.vel_command_w[back_ids] = self.vel_command_b[back_ids]
+        self.lateral_yaw_scale[back_ids] = 1.0
+        self.is_heading_env[back_ids] = False
+        self.is_forward_env[back_ids] = False
+        self.is_world_env[back_ids] = False
+      if len(turn_ids) > 0:
+        # Pure yaw-rate command (no heading control, which would decay it).
+        yaw = self.vel_command_b[turn_ids, 2]
+        min_rate = self.cfg.turn_in_place_min_rate
+        self.vel_command_b[turn_ids, 2] = torch.where(
+          yaw < 0.0, yaw.clamp(max=-min_rate), yaw.clamp(min=min_rate)
+        )
+        self.vel_command_b[turn_ids, :2] = 0.0
+        self.vel_command_w[turn_ids] = self.vel_command_b[turn_ids]
+        self.lateral_yaw_scale[turn_ids] = 1.0
+        self.is_heading_env[turn_ids] = False
+        self.is_forward_env[turn_ids] = False
+        self.is_world_env[turn_ids] = False
 
   def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
     super()._update_command(env_ids)
@@ -274,6 +305,27 @@ class SpeedCoupledVelocityCommandCfg(UniformVelocityCommandCfg):
   min_scale: float = 0.25
   """Scale applied to lin_vel_y and ang_vel_z at and above coupling_end."""
 
+  rel_turn_in_place_envs: float = 0.0
+  """Fraction of the resamples turned into turning on the spot: zero linear
+  velocity, a yaw rate from ``ranges.ang_vel_z`` (at least
+  ``turn_in_place_min_rate`` in magnitude), no heading control. With independent
+  uniform sampling of x, y and yaw, |v| < 0.1 m/s with a real yaw command is only
+  ~2 % of the samples. Standing envs still override it."""
+
+  turn_in_place_min_rate: float = 0.2
+  """Minimum |yaw rate| (rad/s) of the turn-in-place commands."""
+
+  rel_backward_envs: float = 0.0
+  """Fraction of the resamples turned into walking straight backward: lin_vel_x
+  uniform in ``[ranges.lin_vel_x[0], -backward_min_speed]``, no lateral or yaw
+  command, no heading control. The counterpart of ``rel_forward_envs``: without it
+  a straight backward command (|y|, |yaw| < 0.1) is ~2 % of the backward samples,
+  while straight forward gets ``rel_forward_envs``. Exclusive with the
+  turn-in-place envs; standing envs still override it."""
+
+  backward_min_speed: float = 0.1
+  """Minimum backward speed (m/s) of the backward commands."""
+
   def __post_init__(self) -> None:
     super().__post_init__()
     if not 0.0 <= self.coupling_start < self.coupling_end:
@@ -283,6 +335,11 @@ class SpeedCoupledVelocityCommandCfg(UniformVelocityCommandCfg):
       )
     if not 0.0 <= self.min_scale <= 1.0:
       raise ValueError(f"min_scale must be between 0 and 1; got {self.min_scale}.")
+    for name in ("rel_turn_in_place_envs", "rel_backward_envs"):
+      if not 0.0 <= getattr(self, name) <= 1.0:
+        raise ValueError(f"{name} must be between 0 and 1; got {getattr(self, name)}.")
+    if self.rel_turn_in_place_envs + self.rel_backward_envs > 1.0:
+      raise ValueError("rel_turn_in_place_envs + rel_backward_envs must be <= 1.")
 
   def build(self, env: ManagerBasedRlEnv) -> SpeedCoupledVelocityCommand:
     return SpeedCoupledVelocityCommand(self, env)

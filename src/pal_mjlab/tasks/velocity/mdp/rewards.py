@@ -999,3 +999,154 @@ def action_rate_after_reset(env: ManagerBasedRlEnv, duration: float) -> torch.Te
   )
   early = env.episode_length_buf.float() * env.step_dt <= duration
   return rate * early
+
+
+def _moving(
+  env: ManagerBasedRlEnv, command_name: str, threshold: float
+) -> torch.Tensor:
+  """1.0 where the command speed ``|v_xy| + |w_z|`` is above ``threshold``."""
+  command = env.command_manager.get_command(command_name)
+  assert command is not None, f"Command '{command_name}' not found."
+  speed = torch.norm(command[:, :2], dim=1) + torch.abs(command[:, 2])
+  return (speed > threshold).float()
+
+
+def feet_air_time_landing(
+  env: ManagerBasedRlEnv,
+  sensor_name: str,
+  command_name: str,
+  target_air_time: float,
+  max_air_time: float,
+  command_threshold: float = 0.1,
+  gate_start_speed: float = 0.5,
+  gate_full_speed: float = 1.0,
+) -> torch.Tensor:
+  """Swing duration paid at touchdown: ``min(t_air, max_air_time) - target_air_time``.
+
+  Unlike mjlab ``feet_air_time`` (paid every step a foot is in the air within a
+  window), short steps cost here: a 0.05 s shuffle step pays ``0.05 - target``, so
+  a fast cadence of tiny steps is penalized instead of rewarded, and swings up to
+  ``max_air_time`` are worth more the longer they are. Divided by ``step_dt`` (an
+  impulse at the landing step), so the weight is per second of swing: the logged
+  episode value is ``weight * sum(landing values) per second``.
+
+  Only while moving (command speed above ``command_threshold``); a standing robot
+  can step to recover without penalty. The positive part is multiplied by
+  :func:`forward_progress_gate`, so stepping in place under a fast command does
+  not collect it. Landings with no recorded swing (right after a reset) are ignored.
+  """
+  sensor: ContactSensor = env.scene[sensor_name]
+  assert sensor.data.last_air_time is not None
+  first_contact = sensor.compute_first_contact(dt=env.step_dt)
+  last_air = sensor.data.last_air_time
+  landed = first_contact & (last_air > 0.0)
+  value = (last_air.clamp(max=max_air_time) - target_air_time) * landed.float()
+  reward = value.sum(dim=1) / env.step_dt
+  gate = forward_progress_gate(env, command_name, gate_start_speed, gate_full_speed)
+  reward = torch.where(reward > 0.0, reward * gate, reward)
+  num = landed.sum()
+  if num > 0:
+    env.extras["log"]["Metrics/swing_time_at_landing"] = last_air[landed].mean().item()
+  return reward * _moving(env, command_name, command_threshold)
+
+
+class feet_touchdown_velocity:
+  """Penalize stomping: squared downward foot speed at touchdown.
+
+  At each landing (first contact of a foot), ``min(v_down^2, max_sq)`` with
+  ``v_down`` the downward speed of the foot site one policy step earlier, i.e.
+  right before the impact. Divided by ``step_dt`` like
+  :func:`feet_air_time_landing`, so the weight is per (m/s)^2 of landing. Not
+  gated by the command: stomping while standing is as loud.
+  """
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
+    self._asset: Entity = env.scene[asset_cfg.name]
+    self._site_ids, _ = self._asset.find_sites(
+      asset_cfg.site_names, preserve_order=True
+    )
+    self._prev_vz = torch.zeros(env.num_envs, len(self._site_ids), device=env.device)
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    self._prev_vz[slice(None) if env_ids is None else env_ids] = 0.0
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    sensor_name: str,
+    asset_cfg: SceneEntityCfg,
+    max_sq: float = 4.0,
+  ) -> torch.Tensor:
+    del asset_cfg  # Resolved in __init__.
+    sensor: ContactSensor = env.scene[sensor_name]
+    first_contact = sensor.compute_first_contact(dt=env.step_dt)
+    down = (-self._prev_vz).clamp(min=0.0)
+    cost = torch.square(down).clamp(max=max_sq) * first_contact.float()
+    self._prev_vz = self._asset.data.site_lin_vel_w[:, self._site_ids, 2].clone()
+    num = first_contact.sum()
+    if num > 0:
+      env.extras["log"]["Metrics/touchdown_speed"] = down[first_contact].mean().item()
+    return cost.sum(dim=1) / env.step_dt
+
+
+class track_angular_velocity_filtered:
+  """Precise yaw-rate tracking on a stride-averaged base yaw rate.
+
+  Yaw counterpart of :class:`track_linear_velocity_filtered`:
+  ``exp(-(cmd_wz - wz_avg)^2 / sigma^2)``, ``sigma = max(std, std_per_radps *
+  |cmd_wz|)``, ``wz_avg`` an exponential moving average (``time_constant``) of the
+  body-frame yaw rate. The wide instantaneous term (sigma 0.71 rad/s) pays 0.61 for
+  not turning at all on a 0.5 rad/s command; this one pays ~0 for it, while the
+  yaw oscillation within a stride is averaged out.
+  """
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    self._asset: Entity = env.scene[
+      cfg.params.get("asset_cfg", _DEFAULT_ASSET_CFG).name
+    ]
+    self._avg = torch.zeros(env.num_envs, device=env.device)
+    self._fresh = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    self._fresh[slice(None) if env_ids is None else env_ids] = True
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    std: float,
+    std_per_radps: float,
+    command_name: str,
+    time_constant: float = 0.5,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  ) -> torch.Tensor:
+    del asset_cfg  # Resolved in __init__.
+    command = env.command_manager.get_command(command_name)
+    assert command is not None, f"Command '{command_name}' not found."
+    wz = self._asset.data.root_link_ang_vel_b[:, 2]
+    alpha = min(1.0, env.step_dt / time_constant)
+    blended = self._avg + alpha * (wz - self._avg)
+    self._avg = torch.where(self._fresh, wz, blended)
+    self._fresh[:] = False
+    error = torch.square(command[:, 2] - self._avg)
+    log = env.extras.setdefault("log", {})
+    log["Metrics/ang_vel_avg_error_mean"] = error.sqrt().mean().item()
+    sigma = torch.clamp(std_per_radps * command[:, 2].abs(), min=std)
+    return torch.exp(-error / sigma**2)
+
+
+def angular_momentum_xy_penalty(
+  env: ManagerBasedRlEnv, sensor_name: str
+) -> torch.Tensor:
+  """Squared roll/pitch (world x, y) whole-body angular momentum.
+
+  mjlab ``angular_momentum_penalty`` also penalizes the vertical component, i.e.
+  turning itself: at a commanded 1 rad/s the robot (7-DoF arms holding a 5 kg
+  box, yaw inertia ~4.7 kg m^2) pays as much as ~20 % of the yaw tracking reward.
+  The sensor (``subtreeangmom``) is in the world frame about the robot CoM.
+  """
+  angmom = env.scene[sensor_name].data
+  env.extras["log"]["Metrics/angular_momentum_mean"] = torch.mean(
+    torch.norm(angmom, dim=-1)
+  )
+  return torch.sum(torch.square(angmom[:, :2]), dim=-1)
