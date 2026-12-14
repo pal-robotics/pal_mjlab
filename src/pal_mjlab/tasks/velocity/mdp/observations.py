@@ -40,3 +40,20 @@ def imu_projected_gravity(
   # print(f"proj{asset.data.projected_gravity_b}")
   # Project to IMU frame (same as your C++ code)
   return quat_apply_inverse(imu_quat, gravity_w)
+
+
+def body_mass_sum(
+  env: ManagerBasedRlEnv,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Total mass of the bodies selected by ``asset_cfg.body_names``.
+
+  Reads the per-env (possibly randomized) ``model.body_mass``, e.g. to expose
+  a held payload to the policy.
+
+  Returns:
+    Tensor of shape ``(num_envs, 1)``.
+  """
+  entity = env.scene[asset_cfg.name]
+  body_ids = entity.indexing.body_ids[asset_cfg.body_ids]
+  return env.sim.model.body_mass[:, body_ids].sum(dim=-1, keepdim=True)
