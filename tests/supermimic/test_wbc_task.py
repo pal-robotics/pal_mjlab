@@ -138,7 +138,7 @@ def test_failures_are_analytic_and_xi_holds_the_randomization(env):
   assert set(heads.failures) == set(FAILURE_TERMS) and heads.all_failures_analytic
   parts = batch_source(env).spec.context_parts
   assert {"friction", "encoder_bias", "com_offset", "frictionloss", "damping",
-          "armature", "body_friction", "imu_tilt"} <= set(parts)  # fmt: skip
+          "armature", "body_friction", "imu_tilt", "kp_scale", "kd_scale", "effort_scale"} <= set(parts)  # fmt: skip
 
 
 def test_the_policy_reads_gravity_through_the_imu_tilt(env):
@@ -146,12 +146,51 @@ def test_the_policy_reads_gravity_through_the_imu_tilt(env):
   xi = source.context()
   tilt = xi[:, source.spec.context_parts["imu_tilt"].columns]
   torch.testing.assert_close(tilt, imu_tilt(env))
-  assert 0 < tilt.abs().max() <= 0.05
+  assert 0 < tilt.abs().max() <= 0.02
   b = source.sim()._replace(context=xi)
   true = site_projected_gravity.imagined(b, IMU_SITE)
   read = site_projected_gravity.imagined(b, IMU_SITE, biased=True)
   angle = torch.acos((true * read).sum(-1).clamp(-1, 1))
   torch.testing.assert_close(angle, tilt.norm(dim=-1), atol=2e-3, rtol=0.05)
+
+
+def test_encoder_offsets_are_largest_on_the_leg_pitch_joints(env):
+  robot = env.scene["robot"]
+  for name, bias in zip(robot.joint_names, robot.data.encoder_bias.T, strict=True):
+    if "femur" in name or "knee" in name:  # passive: not measured
+      assert (bias == 0).all(), name
+      continue
+    pitch = name.startswith("leg") and name.split("_")[2] in ("2", "4")
+    limit = 0.05 if pitch else 0.01 if "length" in name else 0.02
+    assert 0 < bias.abs().max() <= limit, name
+
+
+def test_the_leg_drives_strength_is_randomized_and_in_xi(env):
+  model, nominal = env.sim.model, env.sim.mj_model
+  parts = batch_source(env).spec.context_parts
+  xi = batch_source(env).context()
+  # The legs' drives by name, in the joints' order, the same for the three factors.
+  robot = env.scene["robot"]
+  legs = [j for j in robot.joint_names if "leg" in j and "femur" not in j and "knee" not in j]
+  drive = {a.target.split("/")[-1]: a.id for a in robot.spec.actuators}
+  ids = [drive[j] for j in legs]
+  others = [i for i in range(nominal.nu) if i not in ids]
+  for part, field, column in (
+    ("kp_scale", "actuator_gainprm", 0),
+    ("kd_scale", "actuator_biasprm", 2),
+    ("effort_scale", "actuator_forcerange", 1),
+  ):
+    default = torch.tensor(getattr(nominal, field)[:, column], device=env.device).float()
+    scale = getattr(model, field)[..., column] / default
+    assert (scale[:, ids] >= 0.8 - 1e-5).all() and (scale[:, ids] <= 1.2 + 1e-5).all()
+    assert (scale[:, ids].std(dim=0) > 0).all()
+    torch.testing.assert_close(scale[:, others], torch.ones_like(scale[:, others]))
+    torch.testing.assert_close(xi[:, parts[part].columns], scale[:, ids])
+  # Still position actuators: force = kp (target - q) - kd v, within symmetric limits.
+  torch.testing.assert_close(model.actuator_biasprm[..., 1], -model.actuator_gainprm[..., 0])
+  torch.testing.assert_close(
+    model.actuator_forcerange[..., 0], -model.actuator_forcerange[..., 1]
+  )
 
 
 def test_the_sampler_is_checkpointed(env):

@@ -20,6 +20,8 @@ from mjlab.utils.lab_api.math import quat_apply_inverse
 from pal_mjlab.rl.supermimic.imagination import Batch, ContextPart, imaginable
 from pal_mjlab.tasks.supermimic_velocity.mdp.observations import velocity_context
 
+from .events import actuator_ctrl_ids, actuator_strength_scales
+
 if TYPE_CHECKING:
   from mjlab.entity import Entity
   from mjlab.envs import ManagerBasedRlEnv
@@ -124,10 +126,12 @@ def wbc_context(
   com_asset_cfg: SceneEntityCfg,
   dof_asset_cfg: SceneEntityCfg,
   body_friction_asset_cfg: SceneEntityCfg,
+  strength_asset_cfg: SceneEntityCfg,
 ) -> torch.Tensor:
   """ξ: the WBC task's domain randomization. Foot friction, encoder offsets, torso CoM
   offset, joint friction loss, damping and armature, IMU mounting error
-  (``velocity_context``), then the friction of each randomized body geom."""
+  (``velocity_context``), then the friction of each randomized body geom, and
+  the kp, kd and torque limit factors of ``strength_asset_cfg``'s joints."""
   asset: Entity = env.scene[body_friction_asset_cfg.name]
   geoms = asset.indexing.geom_ids[body_friction_asset_cfg.geom_ids]
   friction = env.sim.model.geom_friction[..., geoms, 0]
@@ -135,7 +139,8 @@ def wbc_context(
   base = velocity_context(
     env, friction_asset_cfg, bias_asset_cfg, com_asset_cfg, dof_asset_cfg
   )
-  return torch.cat([base, friction], dim=-1)
+  strength = actuator_strength_scales(env, strength_asset_cfg)
+  return torch.cat([base, friction, *strength], dim=-1)
 
 
 def _wbc_context_layout(
@@ -145,6 +150,7 @@ def _wbc_context_layout(
   com_asset_cfg: SceneEntityCfg,
   dof_asset_cfg: SceneEntityCfg,
   body_friction_asset_cfg: SceneEntityCfg,
+  strength_asset_cfg: SceneEntityCfg,
 ) -> dict[str, ContextPart]:
   layout = velocity_context.context_layout(  # type: ignore[attr-defined]
     env, friction_asset_cfg, bias_asset_cfg, com_asset_cfg, dof_asset_cfg
@@ -153,6 +159,11 @@ def _wbc_context_layout(
   asset: Entity = env.scene[body_friction_asset_cfg.name]
   n = len(asset.indexing.geom_ids[body_friction_asset_cfg.geom_ids])
   layout["body_friction"] = ContextPart(slice(start, start + n))
+  start += n
+  n = len(actuator_ctrl_ids(env, strength_asset_cfg))
+  for name in ("kp_scale", "kd_scale", "effort_scale"):
+    layout[name] = ContextPart(slice(start, start + n))
+    start += n
   return layout
 
 

@@ -195,13 +195,15 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
       func=mdp.dr.encoder_bias,
       params={"asset_cfg": SceneEntityCfg("robot"), "bias_range": (-0.01, 0.01)},
     ),
-    # The IMU mounted off by a constant roll and pitch (~3 deg each): per-step gravity
+    # The IMU mounted off by a constant roll and pitch (~1 deg each): per-step gravity
     # noise averages out and does not teach it; the velocity policy, sim-stable, drifted
     # into a slow lean on the robot. In ξ (``imu_tilt``), so imagination applies it too.
+    # Well below the pitch encoders' bias (set per robot): with a single frame of input the
+    # policy cannot tell which sensor is off, and must learn to trust gravity over the legs.
     "imu_tilt_bias": EventTermCfg(
       mode="startup",
       func=mdp.imu_tilt_bias,
-      params={"angle_range": (-0.05, 0.05)},
+      params={"angle_range": (-0.02, 0.02)},
     ),
     "foot_friction": EventTermCfg(
       mode="startup",
@@ -211,6 +213,17 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
         "operation": "abs",
         "ranges": (0.3, 1.2),
         "shared_random": True,  # All foot geoms share the same friction.
+      },
+    ),
+    # The drives deliver less (or more) than the model's PD gains and torque limits.
+    "actuator_strength": EventTermCfg(
+      mode="startup",
+      func=mdp.actuator_strength,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=()),
+        "kp_range": (0.8, 1.2),
+        "kd_range": (0.8, 1.2),
+        "effort_range": (0.8, 1.2),
       },
     ),
   }
@@ -333,6 +346,7 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
         "com_asset_cfg": SceneEntityCfg("robot", body_names=()),
         "dof_asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
         "body_friction_asset_cfg": SceneEntityCfg("robot", geom_names=()),
+        "strength_asset_cfg": SceneEntityCfg("robot", joint_names=()),
       },
     ),
   )

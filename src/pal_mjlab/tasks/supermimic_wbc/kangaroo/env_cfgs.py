@@ -106,6 +106,18 @@ BODY_GEOMS = (
   "pelvis_2_collision",
 )
 
+# Encoder offsets (rad; m for the leg length), every actuated joint in exactly one entry.
+# Largest on the hip and ankle pitch: with flat feet their angles give the trunk's pitch, so
+# a policy that trusts them ignores the IMU, and leans on the robot when they are off. 0.05
+# is the encoder mismatch the robot's safety checks accept.
+ENCODER_BIAS = {
+  "encoder_bias": (r"leg_.*_[135]_joint|pelvis_.*|arm_.*", 0.02),
+  "encoder_bias_leg_pitch": (r"leg_.*_[24]_joint", 0.05),
+  "encoder_bias_leg_length": (r"leg_.*_length_joint", 0.01),
+}
+# The joints whose drives' gains and torque limits are randomized.
+LEG_DRIVES = r"leg_.*_([1-5]|length)_joint"
+
 JOINT_FRICTION = {
   r"leg_.*_1_joint": (-0.1, 0.1),
   r"leg_.*_2_joint": (-0.25, 0.25),
@@ -249,7 +261,17 @@ def pal_kangaroo_flat_supermimic_wbc_env_cfg(play: bool = False) -> SuperMimicEn
   # Domain randomization, and ξ: what the world model and critic see of it.
   cfg.events["foot_friction"].params["asset_cfg"].geom_names = FOOT_GEOMS
   cfg.events["base_com"].params["asset_cfg"].body_names = (TORSO_BODY,)
-  cfg.events["encoder_bias"].params["asset_cfg"] = actuated
+  for name, (joints, bias) in ENCODER_BIAS.items():
+    cfg.events[name] = EventTermCfg(
+      mode="startup",
+      func=mdp.dr.encoder_bias,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=(joints,)),
+        "bias_range": (-bias, bias),
+      },
+    )
+  leg_drives = SceneEntityCfg("robot", joint_names=(LEG_DRIVES,))
+  cfg.events["actuator_strength"].params["asset_cfg"] = leg_drives
   cfg.events["body_friction"] = EventTermCfg(
     mode="startup",
     func=mdp.dr.geom_friction,
@@ -274,6 +296,7 @@ def pal_kangaroo_flat_supermimic_wbc_env_cfg(play: bool = False) -> SuperMimicEn
   context["bias_asset_cfg"] = actuated
   context["com_asset_cfg"] = SceneEntityCfg("robot", body_names=(TORSO_BODY,))
   context["body_friction_asset_cfg"] = SceneEntityCfg("robot", geom_names=BODY_GEOMS)
+  context["strength_asset_cfg"] = leg_drives
 
   cfg.metrics = _arm_metrics(range(1, 5))
 
