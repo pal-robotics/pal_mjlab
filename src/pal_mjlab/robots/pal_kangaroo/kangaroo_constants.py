@@ -176,6 +176,8 @@ def get_kangaroo_payload_spec() -> mujoco.MjSpec:
       name=f"payload_{side}",
       pos=spec.site(f"ee_{side}").pos,
       mass=1e-4,
+      # Unset ipos makes the compiler place the COM at ``pos`` again (2x offset).
+      ipos=[0.0, 0.0, 0.0],
       inertia=[1e-7, 1e-7, 1e-7],
       explicitinertial=True,
     )
