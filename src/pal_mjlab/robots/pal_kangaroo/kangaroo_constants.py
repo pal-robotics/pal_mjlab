@@ -163,6 +163,25 @@ def get_kangaroo_spec() -> mujoco.MjSpec:
   return _load_spec(KANGAROO_XML)
 
 
+def get_kangaroo_payload_spec() -> mujoco.MjSpec:
+  """Kangaroo spec with a ``payload_{left,right}`` body at each ``ee_*`` site.
+
+  The bodies are welded to ``arm_*_4_link``, have no geoms (never collide) and
+  a negligible mass, so they leave the robot unchanged until a domain
+  randomization event sets their mass to model a held box.
+  """
+  spec = get_kangaroo_spec()
+  for side in ("left", "right"):
+    spec.body(f"arm_{side}_4_link").add_body(
+      name=f"payload_{side}",
+      pos=spec.site(f"ee_{side}").pos,
+      mass=1e-4,
+      inertia=[1e-7, 1e-7, 1e-7],
+      explicitinertial=True,
+    )
+  return spec
+
+
 def get_kangaroo_lower_body_spec() -> mujoco.MjSpec:
   return _load_spec(KANGAROO_LOWER_BODY_XML)
 
@@ -261,7 +280,7 @@ COMMON_STIFF_PELVIS_ACTUATORS = KANGAROO_LEG_ACTUATORS + (
   KANGAROO_ARMS_ACTUATOR_CFG,
   KANGAROO_STIFF_PELVIS_ACTUATOR_CFG,
   KANGAROO_S_MINUS_ACTUATOR_CFG,
-) 
+)
 
 KANGAROO_LOWER_BODY_ACTUATORS = KANGAROO_LEG_ACTUATORS + (KANGAROO_PELVIS_ACTUATOR_CFG,)
 
@@ -344,7 +363,16 @@ KANGAROO_GRIPPERS_ARTICULATION = EntityArticulationInfoCfg(
 
 _ROBOT_CONFIGS = {
   "kangaroo": (get_kangaroo_spec, KANGAROO_ARTICULATION, FULL_COLLISION),
-  "kangaroo_stiff_pelvis": (get_kangaroo_spec, KANGAROO_STIFF_PELVIS_ARTICULATION, FULL_COLLISION),
+  "kangaroo_stiff_pelvis": (
+    get_kangaroo_spec,
+    KANGAROO_STIFF_PELVIS_ARTICULATION,
+    FULL_COLLISION,
+  ),
+  "kangaroo_payload": (
+    get_kangaroo_payload_spec,
+    KANGAROO_ARTICULATION,
+    FULL_COLLISION,
+  ),
   "lower_body": (
     get_kangaroo_lower_body_spec,
     KANGAROO_LOWER_BODY_ARTICULATION,
@@ -376,8 +404,15 @@ def _make_robot_cfg(variant: str) -> EntityCfg:
 def get_kangaroo_robot_cfg() -> EntityCfg:
   return _make_robot_cfg("kangaroo")
 
+
 def get_kangaroo_stiff_pelvis_robot_cfg() -> EntityCfg:
   return _make_robot_cfg("kangaroo_stiff_pelvis")
+
+
+def get_kangaroo_payload_robot_cfg() -> EntityCfg:
+  """Kangaroo robot cfg built from :func:`get_kangaroo_payload_spec`."""
+  return _make_robot_cfg("kangaroo_payload")
+
 
 def get_kangaroo_lower_body_robot_cfg() -> EntityCfg:
   lower_body_cfg = _make_robot_cfg("lower_body")
@@ -449,9 +484,10 @@ KANGAROO_ACTION_SCALE, KANGAROO_ACTUATOR_NAMES = _build_action_scales(
 KANGAROO_LOWER_BODY_ACTION_SCALE, KANGAROO_LOWER_BODY_ACTUATOR_NAMES = (
   _build_action_scales(KANGAROO_LOWER_BODY_ARTICULATION, _EXCLUDED_JOINTS)
 )
-KANGAROO_LOWER_BODY_NO_PELVIS_ACTION_SCALE, KANGAROO_LOWER_BODY_NO_PELVIS_ACTUATOR_NAMES = (
-  _build_action_scales(KANGAROO_LOWER_BODY_ARTICULATION, _EXCLUDED_JOINTS_LEG_CONTROL)
-)
+(
+  KANGAROO_LOWER_BODY_NO_PELVIS_ACTION_SCALE,
+  KANGAROO_LOWER_BODY_NO_PELVIS_ACTUATOR_NAMES,
+) = _build_action_scales(KANGAROO_LOWER_BODY_ARTICULATION, _EXCLUDED_JOINTS_LEG_CONTROL)
 KANGAROO_HANDS_ACTION_SCALE, KANGAROO_HANDS_ACTUATOR_NAMES = _build_action_scales(
   KANGAROO_HANDS_ARTICULATION
 )
