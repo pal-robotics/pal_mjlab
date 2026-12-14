@@ -49,6 +49,7 @@ from pal_mjlab.robots import (
   get_kangaroo_grippers_robot_cfg,
   get_kangaroo_hands_robot_cfg,
   get_kangaroo_lower_body_robot_cfg,
+  get_kangaroo_payload_robot_cfg,
   get_kangaroo_robot_cfg,
   get_kangaroo_stiff_pelvis_robot_cfg,
 )
@@ -840,6 +841,45 @@ def pal_kangaroo_grippers_leg_and_pelvis_control_only_rough_env_cfg(
   cfg = pal_kangaroo_rough_env_cfg(play)
   cfg.scene.entities = {"robot": get_kangaroo_grippers_robot_cfg()}
   return _leg_and_pelvis_control_only(cfg, play)
+
+
+def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Flat Leg-Pelvis task where the hands carry a box of 0 to 3 kg.
+
+  The box is modelled by the ``payload_left``/``payload_right`` point masses at
+  the ``ee_*`` sites; its mass is re-sampled every episode and split equally
+  between the hands. The total mass is observed by the critic exactly and by
+  the actor with noise, so on hardware an approximate value (0 without box) is
+  enough.
+  """
+  cfg = pal_kangaroo_flat_env_cfg(play)
+  cfg.scene.entities = {"robot": get_kangaroo_payload_robot_cfg()}
+  cfg = _leg_and_pelvis_control_only(cfg, play)
+
+  payload_cfg = SceneEntityCfg("robot", body_names=("payload_.*",))
+  # Point masses at the COM, so leaving the inertia untouched is correct.
+  cfg.events["payload_mass"] = EventTermCfg(
+    mode="reset",
+    func=dr.body_mass,
+    params={
+      "asset_cfg": payload_cfg,
+      "operation": "abs",
+      "ranges": (0.0, 1.5),  # Per hand: a 0-3 kg box.
+      "shared_random": True,  # Same mass in both hands.
+    },
+  )
+  cfg.observations["actor"].terms["payload_mass"] = ObservationTermCfg(
+    func=mdp.body_mass_sum,
+    params={"asset_cfg": payload_cfg},
+    noise=Unoise(n_min=-0.5, n_max=0.5),
+  )
+  cfg.observations["critic"].terms["payload_mass"] = ObservationTermCfg(
+    func=mdp.body_mass_sum,
+    params={"asset_cfg": payload_cfg},
+  )
+  return cfg
 
 
 def _leg_and_pelvis_control_only(

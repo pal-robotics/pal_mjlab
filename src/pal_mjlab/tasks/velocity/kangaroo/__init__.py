@@ -9,6 +9,7 @@ from .env_cfgs import (
   pal_kangaroo_hands_flat_env_cfg,
   pal_kangaroo_leg_and_pelvis_control_only_flat_env_cfg,
   pal_kangaroo_leg_and_pelvis_control_only_rough_env_cfg,
+  pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg,
   pal_kangaroo_leg_control_only_flat_env_cfg,
   pal_kangaroo_lower_body_flat_env_cfg,
   pal_kangaroo_lower_body_rough_env_cfg,
@@ -65,6 +66,14 @@ register_mjlab_task(
   task_id="Mjlab-Velocity-Flat-Pal-Kangaroo-Grippers",
   env_cfg=pal_kangaroo_grippers_flat_env_cfg(),
   play_env_cfg=pal_kangaroo_grippers_flat_env_cfg(play=True),
+  rl_cfg=pal_kangaroo_ppo_runner_cfg(),
+  runner_cls=VelocityOnPolicyRunner,
+)
+
+register_mjlab_task(
+  task_id="Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated",
+  env_cfg=pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(),
+  play_env_cfg=pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(play=True),
   rl_cfg=pal_kangaroo_ppo_runner_cfg(),
   runner_cls=VelocityOnPolicyRunner,
 )
