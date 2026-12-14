@@ -174,7 +174,7 @@ def get_kangaroo_payload_spec() -> mujoco.MjSpec:
   for side in ("left", "right"):
     spec.body(f"arm_{side}_4_link").add_body(
       name=f"payload_{side}",
-      pos=spec.site(f"ee_{side}").pos,
+      pos=spec.site(f"ee_weight_{side}").pos,
       mass=1e-4,
       inertia=[1e-7, 1e-7, 1e-7],
       explicitinertial=True,
