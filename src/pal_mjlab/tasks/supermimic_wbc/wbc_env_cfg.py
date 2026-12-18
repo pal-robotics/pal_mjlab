@@ -80,7 +80,6 @@ def make_wbc_env_cfg() -> SuperMimicEnvCfg:
       func=mdp.ref_joint_vel,
       params={"asset_cfg": SceneEntityCfg("robot", joint_names=UPPER_BODY_JOINT_NAMES)},
     ),
-    "ref_cop_vs_com": ObservationTermCfg(func=mdp.ref_cop_vs_com),
   }
 
   # The IMU terms are the IMU site's FK (a predicted state has no sensors). Joint
