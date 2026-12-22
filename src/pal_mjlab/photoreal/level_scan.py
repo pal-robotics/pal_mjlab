@@ -4,7 +4,7 @@ python -m pal_mjlab.photoreal.level_scan SCAN.ply --out LEVEL.ply --up 0 0 -1 \\
   --metres-per-unit 2.1
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +28,8 @@ class LevelScanCfg:
   """Which way is up in the scan, give or take 10 degrees."""
   metres_per_unit: float = 1.0
   """From something of known size, such as a door."""
+  keep: tuple[float, float, float, float] | None = None
+  """Only this part of the levelled floor plan: x and y from, x and y to, metres."""
 
 
 def level_scan(splats: Splats, up: np.ndarray, metres_per_unit: float) -> Splats:
@@ -46,6 +48,13 @@ def level_scan(splats: Splats, up: np.ndarray, metres_per_unit: float) -> Splats
     splats = _stand(splats, _floor_normal(splats))
   splats.position[:, 2] -= find_floor(splats)
   return splats
+
+
+def cut_out(splats: Splats, box: tuple[float, float, float, float]) -> Splats:
+  """The part of a scan over a rectangle of its floor plan: x and y from, x and y to."""
+  plan = splats.position[:, :2]
+  inside = ((plan > box[:2]) & (plan < box[2:])).all(1)
+  return Splats(*(getattr(splats, field.name)[inside] for field in fields(splats)))
 
 
 def _mean_level(splats: Splats, up: np.ndarray) -> np.ndarray:
@@ -106,6 +115,5 @@ def _rotate(q: np.ndarray, points: np.ndarray) -> np.ndarray:
 
 if __name__ == "__main__":
   cfg = tyro.cli(LevelScanCfg)
-  save_splats(
-    cfg.out, level_scan(load_splats(cfg.scan), np.array(cfg.up), cfg.metres_per_unit)
-  )
+  level = level_scan(load_splats(cfg.scan), np.array(cfg.up), cfg.metres_per_unit)
+  save_splats(cfg.out, cut_out(level, cfg.keep) if cfg.keep else level)

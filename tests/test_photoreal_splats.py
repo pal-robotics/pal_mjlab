@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("mujoco_warp", minversion="4.2")
 
-from pal_mjlab.photoreal.level_scan import level_scan
+from pal_mjlab.photoreal.level_scan import cut_out, level_scan
 from pal_mjlab.photoreal.splats import (
   Splats,
   flat_on_floor,
@@ -235,3 +235,15 @@ def test_levelling_undoes_a_tilted_scan_in_other_units() -> None:
   assert flat_on_floor(level, 0.0) > 0.9
   assert height.max() == pytest.approx(2 * ROOM_HALF[2], abs=0.01)
   np.testing.assert_allclose(level.scale, room.scale, rtol=1e-5)
+
+
+def test_cut_out_keeps_one_room_of_a_scan() -> None:
+  room = make_room()
+  part = cut_out(room, (-1.0, 0.5, 2.0, 2.5))
+  inside = (np.abs(room.position[:, 0] - 0.5) < 1.5) & (
+    np.abs(room.position[:, 1] - 1.5) < 1
+  )
+
+  assert 0 < inside.sum() < len(inside)
+  for name in ("position", "rotation", "scale", "rgba"):
+    assert np.array_equal(getattr(part, name), getattr(room, name)[inside])
