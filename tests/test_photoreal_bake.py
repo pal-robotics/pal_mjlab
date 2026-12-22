@@ -16,7 +16,7 @@ from pal_mjlab.photoreal.cubemap import (
   srgb_to_linear,
 )
 from pal_mjlab.photoreal.splats import Splats
-from photoreal_rooms import ROOM_CENTRE, ROOM_HALF, keep, make_room
+from photoreal_rooms import ROOM_CENTRE, ROOM_HALF, join, keep, make_room
 
 needs_gpu = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
 
@@ -160,6 +160,26 @@ def test_dark_surface_has_a_distance_although_it_is_nearly_transparent() -> None
   assert rgb.max() == 0
   assert distance[0].min() > 1.99 and distance[0].max() < 2.08  # longer to the corners
   assert (distance[1] == 0).all()  # nothing at all on the other side
+
+
+@needs_gpu
+@pytest.mark.parametrize("haze, opacity", [(0.03, 0.2), (0.2, 0.4)])
+def test_haze_does_not_lend_its_distance_to_a_dark_surface(haze, opacity) -> None:
+  # Both are too transparent to count as solid, but the screen is what one sees.
+  y, z = np.meshgrid(np.arange(-1, 1.01, 0.1), np.arange(-1, 1.01, 0.1))
+
+  def sheet(x: float, alpha: float) -> Splats:
+    return Splats(
+      position=np.stack([0 * y + x, y, z], -1).reshape(-1, 3).astype("f4"),
+      rotation=np.tile(np.float32([1, 0, 0, 0]), (y.size, 1)),
+      scale=np.tile(np.float32([0.002, 0.05, 0.05]), (y.size, 1)),
+      rgba=np.tile(np.float32([0, 0, 0, alpha]), (y.size, 1)),
+    )
+
+  scan = join(sheet(1.0, haze), sheet(2.0, opacity))
+  _, distance = draw_splats(scan, np.zeros((1, 3), "f4"), FACE_AXES[:1], 20.0, 32, 32)
+
+  assert distance.min() > 1.99 and distance.max() < 2.08
 
 
 @needs_gpu
