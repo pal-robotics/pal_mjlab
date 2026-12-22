@@ -77,7 +77,7 @@ used the same kind of camera as ours, at 108×192.
 
 | | How | For | Against |
 |---|---|---|---|
-| **Baked splats + PBR (chosen)** | Render each scan once into panoramas with depth, look them up per pixel, and light the foreground from the same panorama | Real rooms at nearly the cost of no background; lighting comes with the room | Small errors when the camera moves away from where the panorama was baked |
+| **Baked splats + PBR (chosen)** | Render each scan once into panoramas with depth, look them up per pixel, and light the foreground from the same panorama | Real rooms, over 100 times faster than native splats of real scans; lighting comes with the room | Small errors when the camera moves away from where the panorama was baked |
 | Native splats every frame | mujoco_warp 4.2 draws the splats itself | Exact parallax, no baking | Measured 12 to 39 times slower than baked at 512 environments; splats do not light the foreground |
 | Classic randomisation | Textured walls, random lights, image skyboxes | Simplest | No real rooms; skyboxes have no parallax up close |
 
@@ -93,7 +93,8 @@ Measured on the laptop, at 192×108 with shadows, one camera:
 | native, bare room | 1,556 | not measured |
 | native, furnished room | 475 | not measured |
 
-So the baked room adds 34% to the frame time at 512 environments and 15% at 1024.
+So in the spike the baked room added 34% to the frame time at 512 environments. The lookup that
+real rooms turned out to need takes most of the frame: see "Measured on real scans".
 
 Baked against native, on the background pixels: 34.1 dB with the base within ±5 cm of the
 bake point, 32.7 dB within ±15 cm, 30.0 dB within ±30 cm. The visible error is a ghost edge
@@ -202,13 +203,14 @@ the same shrink as training. Close to VIRAL's 192×108.
 ### 5. In mjlab
 
 - The camera is a new mjlab sensor of our own, added to a scene's configuration like any other.
-  It owns its renderer, its GPU graph and its images, and tasks read it as a camera
+  It owns its renderer and its images, and tasks read it as a camera
   observation. No environment subclass and no launcher of our own are needed.
 - It does not go through mjlab's `SensorContext`: the draw call there belongs to
   `Simulation`, so a subclass would pay for mjlab's picture as well as ours.
-- It records its GPU graph the first time it draws, after mjlab has expanded the model for
-  randomisation, and again if the model is expanded later. Otherwise a randomised field of
-  view would be ignored without any error.
+- It records no GPU graph, which would save 2 ms per batch. A recorded graph keeps the model's
+  old arrays, so a field of view randomised later would be ignored without any error.
+- A reset event chooses spot and heading. The room is then placed by where the camera really is
+  at the first image, so it doesn't matter how the task turned or moved the robot.
 - The simple Kangaroo model has no camera frame, so the sensor adds the D435i's from the URDF.
 - One reset event draws spot, heading, light, materials and camera for the environments being
   reset.
@@ -240,10 +242,10 @@ Automatic tests use a small splat room generated in code, so they need no downlo
 
 | Room | Splats | PSNR | Worst view | Pixels off by more than 40 of 255 |
 |---|---|---|---|---|
-| Google's Mip-NeRF 360 room | 1.6 M | 31.4 dB | 27.2 dB | 0.9% |
-| SuperSplat living room with kitchen (computer-made) | 3.8 M | 31.1 dB | 28.8 dB | 0.5% |
-| SuperSplat house, living room | 7.7 M | 35.2 dB | 26.4 dB | 0.2% |
-| SuperSplat house, kitchen | 7.9 M | 37.2 dB | 29.0 dB | 0.1% |
+| Google's Mip-NeRF 360 room | 1.6 M | 31.2 dB | 27.3 dB | 0.9% |
+| SuperSplat living room with kitchen (computer-made) | 3.8 M | 31.3 dB | 29.0 dB | 0.4% |
+| SuperSplat house, living room | 7.7 M | 35.3 dB | 26.3 dB | 0.2% |
+| SuperSplat house, kitchen | 7.9 M | 37.5 dB | 29.2 dB | 0.1% |
 
 Two rooms pass the 32 dB mark and two miss it by less than 1 dB. For comparison, a camera
 exactly on a panorama of Google's room gets 34.7 dB. What is left is a rough rim, one pixel
@@ -256,10 +258,12 @@ Whole images at 512 environments, 4 rays per pixel, 128 places:
 |---|---|---|
 | Laptop, first lookup | 11,669 | 2.8 GB |
 | kirby, first lookup, 1 ray per pixel into the room | 100,195 | 3.3 GB |
-| Laptop, present lookup | 2,486 | 5.1 GB |
+| Laptop, present lookup | 2,040 | 5.1 GB |
 
-The present lookup is slower because it walks along the rays. It has not been timed on kirby.
-Robot, table and objects alone take 15,349 images/s on the laptop.
+The room alone went from 90,452 to 2,364 images/s on the laptop, 38 times slower, because it
+walks along the rays, and is now 86% of the frame. That is the price of whole table legs. It
+has not been timed on kirby, which has to happen before a training run is planned. Robot,
+table and objects alone take 14,920 images/s on the laptop.
 
 ## Order of work
 
