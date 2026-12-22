@@ -20,7 +20,7 @@ from pal_mjlab.photoreal.scene_pack import (
   ScenePack,
   make_pack,
 )
-from photoreal_rooms import join, make_room, pole
+from photoreal_rooms import join, keep, make_room, pole
 
 DEVICE = "cuda:0"
 WIDTH, HEIGHT, FOVY = 212, 120, 42.5
@@ -234,6 +234,22 @@ def test_equirect_matches_the_panorama(pool, pack) -> None:
   assert light.mean() == pytest.approx(
     srgb_to_linear(pack.probes.rgb[0] / 255).mean(), rel=0.1
   )
+
+
+@needs_gpu
+def test_gaps_in_the_scan_light_like_the_rest_of_the_room(tmp_path) -> None:
+  room = make_room(furniture=False)
+  splats = keep(room, room.position[:, 2] < 2.9)  # no ceiling
+  eye = np.array([0.0, 0.0, 1.385])
+  probes = bake_probes(splats, eye + np.array(PROBE_OFFSETS))
+  clear = np.ones((1, HEADINGS), dtype=bool)
+  ScenePack("open", "", "", 0.0, eye[2], np.zeros((1, 2)), clear, probes).save(tmp_path)
+  light = RoomPool([tmp_path], device=DEVICE).equirect(0)
+  above, around = light[:10], light[54:74]
+
+  assert (probes.distance[0, 4] == 0).mean() > 0.9
+  assert above.mean() == pytest.approx(around.mean(), rel=0.25)
+  assert above.std() < 0.01
 
 
 @needs_gpu

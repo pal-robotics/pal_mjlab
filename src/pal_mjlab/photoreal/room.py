@@ -74,12 +74,18 @@ class RoomPool:
     self.panoramas = images
 
   def equirect(self, spot: int, height: int = 128) -> np.ndarray:
-    """What lights a robot at this spot, laid out as `Foreground` wants its maps."""
+    """What lights a robot at this spot, laid out as `Foreground` wants its maps.
+
+    Scans often lack the ceiling. Such gaps are as bright as the rest of the room.
+    """
     device = self.spot_points.device
-    light = wp.zeros((height, 2 * height), dtype=wp.vec3, device=device)
+    light = wp.zeros((height, 2 * height), dtype=wp.vec4, device=device)
     inputs = [self.panoramas, spot * _PROBES]
     wp.launch(_unroll, light.shape, inputs, [light], device=device)
-    return light.numpy()
+    colour, seen = np.split(light.numpy(), [3], axis=2)  # the colour of what is seen
+    area = np.sin((np.arange(height) + 0.5) / height * np.pi)[:, None, None]
+    mean = (area * colour).sum((0, 1)) / (area * seen).sum()
+    return (colour + (1 - seen) * mean).astype(np.float32)
 
 
 class EnvRooms:
@@ -433,16 +439,22 @@ def _draw_room(
 
 
 @wp.kernel
-def _unroll(images: _Panoramas, probe: wp.int32, light: wp.array2d[wp.vec3]):
-  """A panorama as a map: the top row looks up, the centre column along +x, +y to its left."""
+def _unroll(images: _Panoramas, probe: wp.int32, light: wp.array2d[wp.vec4]):
+  """A panorama as a map: the top row looks up, the centre column along +x, +y to its left.
+
+  The fourth channel is how much of the pixel the scan covers; the colour is multiplied by
+  it.
+  """
   row, column = wp.tid()
   height = wp.float32(light.shape[0])
-  total = wp.vec3(0.0)
+  total = wp.vec4(0.0)
   for i in range(4):
     for j in range(4):
       down = (wp.float32(row) + (wp.float32(i) + 0.5) / 4.0) / height * wp.pi
       left = wp.pi - (wp.float32(column) + (wp.float32(j) + 0.5) / 4.0) / height * wp.pi
       across = wp.sin(down)
       direction = wp.vec3(across * wp.cos(left), across * wp.sin(left), wp.cos(down))
-      total += _colour_at(images, probe, direction)
+      if _distance_at(images, probe, direction) < _HOLE:
+        colour = _colour_at(images, probe, direction)
+        total += wp.vec4(colour[0], colour[1], colour[2], 1.0)
   light[row, column] = total / 16.0
