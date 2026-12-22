@@ -301,6 +301,29 @@ def test_equirect_matches_the_panorama(pool, pack) -> None:
 
 
 @needs_gpu
+def test_window_is_the_main_light(pool, pack) -> None:
+  rest, light = pool.lights[0]
+  to_window = np.array([3.5, 0.5, 1.6]) - pack.probes.position[0]
+
+  assert light is not None
+  assert light.direction @ to_window / np.linalg.norm(to_window) > np.cos(np.radians(3))
+  assert light.colour.min() > 0
+  # What the window leaves behind is as bright as the wall it is in.
+  assert rest.max() < 1.05 and pool.equirect(0, peak=12.0).max() > 5
+
+
+@needs_gpu
+def test_white_table_is_not_a_lamp(folder) -> None:
+  pool = RoomPool([folder], num_spots=1, device=DEVICE)
+  colour = np.full_like(pool.panoramas.colour.numpy(), 0x606060)
+  colour[0, 0, 330:400, 150:330] = 0xFFFFFF  # straight ahead, 20 to 30 degrees down
+  pool.panoramas.colour.assign(colour)
+
+  assert pool.equirect(0, peak=12.0).max() < 1.01
+  assert pool.lights[0][1] is None
+
+
+@needs_gpu
 def test_gaps_in_the_scan_light_like_the_rest_of_the_room(tmp_path) -> None:
   room = make_room(furniture=False)
   splats = keep(room, room.position[:, 2] < 2.9)  # no ceiling

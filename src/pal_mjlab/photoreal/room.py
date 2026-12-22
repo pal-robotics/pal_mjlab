@@ -1,6 +1,7 @@
 """The room behind the robot: panoramas on the GPU, looked up ray by ray."""
 
 from collections.abc import Sequence
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -9,6 +10,13 @@ import torch
 import warp as wp
 
 from pal_mjlab.photoreal.cubemap import FACE_PIXELS, face_pixel, srgb_to_linear
+from pal_mjlab.photoreal.light import (
+  LOWEST_LIGHT,
+  PEAK,
+  MainLight,
+  highlight,
+  split_light,
+)
 from pal_mjlab.photoreal.scene_pack import PROBE_OFFSETS, ScenePack
 
 if TYPE_CHECKING:
@@ -21,6 +29,8 @@ _HOLE = 20.0
 _NOWHERE = 1e9
 _RIM = 3
 """Side of the square of pixels in which something nearer spoils a colour."""
+_DIMMEST_WHITE = 0.6
+"""A scan whose brightest parts are darker than this shows no lamp or window."""
 wp.set_module_options(
   {"max_unroll": 0}
 )  # else the walk along a ray takes minutes to compile
@@ -80,20 +90,43 @@ class RoomPool:
     levels = srgb_to_linear(np.arange(256) / 255).astype(np.float32)
     images.to_linear = wp.array(levels, device=device)
     self.panoramas = images
+    whites = {id(pack): _white(pack) for pack in loaded}
+    self._whites = [whites[id(pack)] for pack, _ in chosen]
 
-  def equirect(self, spot: int, height: int = 128) -> np.ndarray:
-    """What lights a robot at this spot, laid out as `Foreground` wants its maps.
+  @cached_property
+  def lights(self) -> list[tuple[np.ndarray, MainLight | None]]:
+    """What lights a robot at each spot: a map, and the main light, which it leaves out."""
+    return [split_light(self.equirect(s, PEAK)) for s in range(self.num_spots)]
 
-    Scans often lack the ceiling. Such gaps are as bright as the rest of the room.
+  def equirect(self, spot: int, peak: float = 1.0, height: int = 128) -> np.ndarray:
+    """The light at this spot, laid out as `Foreground` wants its maps.
+
+    Lamps and windows become `peak` times brighter than the scan could store. Scans often
+    lack the ceiling. Such gaps are as bright as the rest of the room.
     """
+    colour, seen = np.split(self._unrolled(spot, peak, height), [3], axis=2)
+    area = np.sin((np.arange(height) + 0.5) / height * np.pi)[:, None, None]
+    # Of what the scan stored: a gap is no lamp.
+    stored = self._unrolled(spot, 1.0, height)[..., :3]
+    mean = (area * stored).sum((0, 1)) / (area * seen).sum()
+    return (colour + (1 - seen) * mean).astype(np.float32)
+
+  def _unrolled(self, spot: int, peak: float, height: int) -> np.ndarray:
+    """(height, 2 height, 4): the colour of what the scan has, and how much it covers."""
     device = self.spot_points.device
     light = wp.zeros((height, 2 * height), dtype=wp.vec4, device=device)
-    inputs = [self.panoramas, spot * _PROBES]
+    inputs = [self.panoramas, spot * _PROBES, self._whites[spot], peak]
     wp.launch(_unroll, light.shape, inputs, [light], device=device)
-    colour, seen = np.split(light.numpy(), [3], axis=2)  # the colour of what is seen
-    area = np.sin((np.arange(height) + 0.5) / height * np.pi)[:, None, None]
-    mean = (area * colour).sum((0, 1)) / (area * seen).sum()
-    return (colour + (1 - seen) * mean).astype(np.float32)
+    return light.numpy()
+
+
+def _white(pack: ScenePack) -> float:
+  """How bright, linear, the parts are that a scan could not store any brighter."""
+  seen = np.asarray(pack.probes.distance) > 0
+  darkest_channel = np.asarray(pack.probes.rgb).min(-1)[seen]
+  return max(
+    float(srgb_to_linear(np.percentile(darkest_channel, 99.9) / 255)), _DIMMEST_WHITE
+  )
 
 
 class EnvRooms:
@@ -511,7 +544,13 @@ def _draw_room(
 
 
 @wp.kernel
-def _unroll(images: _Panoramas, probe: wp.int32, light: wp.array2d[wp.vec4]):
+def _unroll(
+  images: _Panoramas,
+  probe: wp.int32,
+  white: wp.float32,
+  peak: wp.float32,
+  light: wp.array2d[wp.vec4],
+):
   """A panorama as a map: the top row looks up, the centre column along +x, +y to its left.
 
   The fourth channel is how much of the pixel the scan covers; the colour is multiplied by
@@ -528,5 +567,7 @@ def _unroll(images: _Panoramas, probe: wp.int32, light: wp.array2d[wp.vec4]):
       direction = wp.vec3(across * wp.cos(left), across * wp.sin(left), wp.cos(down))
       if _scanned_at(images, probe, direction) > 0.0:
         colour = _colour_at(images, probe, direction)
+        if direction[2] > LOWEST_LIGHT:
+          colour = highlight(colour, white, peak)
         total += wp.vec4(colour[0], colour[1], colour[2], 1.0)
   light[row, column] = total / 16.0
