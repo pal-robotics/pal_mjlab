@@ -3,6 +3,7 @@
 import json
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -16,6 +17,7 @@ from pal_mjlab.photoreal.camera_mount import TORSO_D435I
 from pal_mjlab.photoreal.demo_scene import manipulation_scene_cfg, write_default_state
 from pal_mjlab.photoreal.foreground import RaywarpForeground
 from pal_mjlab.photoreal.light import split_light
+from pal_mjlab.photoreal.materials import add_library
 from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
 from pal_mjlab.photoreal.shadows import SceneShadows
 
@@ -27,6 +29,8 @@ class BenchCfg:
   num_envs: int = 1024
   packs: tuple[str, ...] = ()
   """Folders of scene packs. Without any, only the foreground is drawn, in made-up light."""
+  textures: str = ""
+  """A folder of textures for the tables."""
   environments: int = 128
   """How many places in rooms to hold, each with its own light."""
   samples: int = 2
@@ -56,6 +60,7 @@ def bench(cfg: BenchCfg) -> dict:
   device, num_envs = cfg.device, cfg.num_envs
   scene = Scene(manipulation_scene_cfg(num_envs), device)
   TORSO_D435I.add_to(scene.spec)
+  uses = add_library(scene.spec, Path(cfg.textures)) if cfg.textures else {}
   # Room for the contacts of a robot that stands still; nothing is stepped here.
   sim_cfg = SimulationCfg(nconmax=100, njmax=500)
   sim = Simulation(num_envs, sim_cfg, scene.compile(), device)
@@ -76,6 +81,12 @@ def bench(cfg: BenchCfg) -> dict:
   foreground.set_environment(
     everyone, everyone % len(lights), -yaw, torch.ones_like(yaw)
   )
+  if uses:
+    tables = torch.tensor([sim.mj_model.material(n).id for n in uses["table"]])
+    wood = torch.tensor([sim.mj_model.material("table/wood").id], device=device)
+    foreground.set_materials(
+      everyone, wood, tables.to(device)[everyone % len(tables)][:, None]
+    )
   active = wp.ones(num_envs, dtype=wp.int32, device=device)
 
   camera = sim.mj_model.camera(TORSO_D435I.name).id

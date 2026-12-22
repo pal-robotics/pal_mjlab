@@ -8,6 +8,7 @@ from mjlab.scene import Scene, SceneCfg
 from mjlab.sensor import SensorCfg
 from mjlab.sim.sim import Simulation
 
+from pal_mjlab.photoreal.materials import dress
 from pal_mjlab.robots import get_kangaroo_moving_grippers_robot_cfg
 
 _GEOM = mujoco.mjtGeom
@@ -28,6 +29,7 @@ def _table_spec() -> mujoco.MjSpec:
   spec.add_material(name="steel", rgba=[0.62, 0.63, 0.65, 1], roughness=0.3, metallic=1)
   table = spec.worldbody.add_body(name="table")
   table.add_geom(
+    name="top",
     type=_GEOM.mjGEOM_BOX,
     size=[0.3, 0.6, 0.02],
     pos=[0, 0, _TABLE_TOP - 0.02],
@@ -51,10 +53,16 @@ def _object_cfg(shape, size, rgba, roughness, metallic, pos) -> EntityCfg:
     spec.add_material(name="paint", rgba=rgba, roughness=roughness, metallic=metallic)
     body = spec.worldbody.add_body(name="object")
     body.add_freejoint()
-    body.add_geom(type=shape, size=size, mass=0.2, material="paint")
+    body.add_geom(name="object", type=shape, size=size, mass=0.2, material="paint")
     return spec
 
   return EntityCfg(spec_fn=spec_fn, init_state=EntityCfg.InitialStateCfg(pos=pos))
+
+
+def _dressed_robot_spec() -> mujoco.MjSpec:
+  spec = get_kangaroo_moving_grippers_robot_cfg().spec_fn()
+  dress(spec)
+  return spec
 
 
 def manipulation_scene_cfg(
@@ -67,7 +75,9 @@ def manipulation_scene_cfg(
     num_envs=num_envs,
     entities={
       "robot": replace(
-        robot, init_state=replace(robot.init_state, joint_pos=joint_pos)
+        robot,
+        spec_fn=_dressed_robot_spec,
+        init_state=replace(robot.init_state, joint_pos=joint_pos),
       ),
       "table": EntityCfg(
         spec_fn=_table_spec, init_state=EntityCfg.InitialStateCfg(pos=(0.72, 0, 0))

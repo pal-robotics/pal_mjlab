@@ -44,6 +44,15 @@ class Foreground(Protocol):
     """
     ...
 
+  def set_materials(
+    self, env_ids: torch.Tensor, changed: torch.Tensor, like: torch.Tensor
+  ) -> None:
+    """Make materials of the model look like others in these environments.
+
+    `changed` are (m,) numbers of materials, `like` (len(env_ids), m), none see-through.
+    """
+    ...
+
   def draw(self, active: wp.array) -> None:
     """Draw the environments whose entry (int32) is not 0; the others keep their image."""
     ...
@@ -92,6 +101,38 @@ class _ShownData:
     )
 
 
+class _ShownModel:
+  """MuJoCo's model, with materials that can look different in every environment.
+
+  raywarp loads the textures that it finds in these tables while the scene is built, so until
+  `ready` each material goes through the looks of all others, one per row. See-through ones are
+  left out: once raywarp finds any, it draws everything a third slower.
+  """
+
+  LOOKS = ("mat_texid", "mat_rgba", "mat_texrepeat", "mat_texuniform")
+
+  def __init__(
+    self, mj_model: mujoco.MjModel, model: mjwarp.Model, nworld: int
+  ) -> None:
+    self._model = model
+    solid = np.flatnonzero(mj_model.mat_rgba[:, 3] == 1)
+    rows = np.arange(max(nworld, len(solid)))[:, None]
+    self._own = {}
+    for name in self.LOOKS:
+      looks, like = getattr(mj_model, name), getattr(model, name)
+      self._own[name] = np.broadcast_to(looks, (len(rows), *looks.shape))
+      turned = self._own[name].copy()
+      turned[:, solid] = looks[solid[(np.arange(len(solid)) + rows) % len(solid)]]
+      setattr(self, name, wp.array(turned, dtype=like.dtype, device=like.device))
+
+  def __getattr__(self, name: str):
+    return getattr(self._model, name)
+
+  def ready(self) -> None:
+    for name, looks in self._own.items():
+      getattr(self, name).assign(looks)
+
+
 def _furniture(mj_model: mujoco.MjModel) -> list[int]:
   """Geoms on mocap bodies, where mjlab puts whatever has no joints."""
   root = mj_model.body_rootid[mj_model.geom_bodyid]
@@ -124,9 +165,10 @@ class RaywarpForeground:
       replace=True,  # the room is the only light, not MuJoCo's headlight
     )
     self._data = _ShownData(data)
+    self._model = _ShownModel(mj_model, model, data.nworld)
     scene = rw_mujoco.scene(
       without_ground(mj_model),
-      model,
+      self._model,
       self._data,
       adapter=rw_mujoco.Options(geom_groups=(0, 1, 2), use_skybox=False),
       lighting=lighting,
@@ -164,9 +206,16 @@ class RaywarpForeground:
       per_world=rw.PerWorld(
         env=["id", "yaw"],
         light=["color", "strength", "radius"],
+        material=["specular_roughness", "base_metalness"],
         pose=_furniture(mj_model),
       ),
     )
+    self._model.ready()
+    tables = [getattr(self._model, name) for name in _ShownModel.LOOKS]
+    fields = ("specular_roughness", "base_metalness")
+    tables += [self._renderer.per_world[f"material.{name}"] for name in fields]
+    # Each table, and the model's own looks to choose from.
+    self._looks = [(own := wp.to_torch(table), own[0].clone()) for table in tables]
     shape = (data.nworld, mount.height, mount.width)
     images = self._renderer.outputs
     self._rgba = images.rgb.reshape(shape)
@@ -220,6 +269,12 @@ class RaywarpForeground:
     self._light_colour[env_ids] = self._colours[index.long()]
     self._light_radius[env_ids] = self._radii[index.long()]
     self._light_strength[env_ids] = strength.to(torch.float32)
+
+  def set_materials(
+    self, env_ids: torch.Tensor, changed: torch.Tensor, like: torch.Tensor
+  ) -> None:
+    for own, looks in self._looks:
+      own[env_ids[:, None], changed[None]] = looks[like]
 
   def draw(self, active: wp.array) -> None:
     device = self._ids.device

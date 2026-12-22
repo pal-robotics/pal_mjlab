@@ -23,6 +23,8 @@ from pal_mjlab.photoreal.sensor import PhotorealCameraCfg
 class LookCfg:
   packs: tyro.conf.Positional[tuple[Path, ...]]
   out: Path
+  textures: Path | None = None
+  """What tables and boxes are made of. Without it they are plain."""
   rows: int = 4
   columns: int = 4
   enlarge: int = 2
@@ -34,7 +36,8 @@ class LookCfg:
 def look(cfg: LookCfg) -> np.ndarray:
   """Draw one image per environment, each in the next place, as one (h, w, 3) grid."""
   count, device = cfg.rows * cfg.columns, cfg.device
-  sensor = PhotorealCameraCfg(name="camera", packs=tuple(map(str, cfg.packs)))
+  packs, textures = tuple(map(str, cfg.packs)), str(cfg.textures or "")
+  sensor = PhotorealCameraCfg(name="camera", packs=packs, textures=textures)
   scene = Scene(manipulation_scene_cfg(count, (sensor,)), device)
   sim_cfg = SimulationCfg(nconmax=100, njmax=500)
   sim = Simulation(count, sim_cfg, scene.compile(), device)
@@ -48,6 +51,11 @@ def look(cfg: LookCfg) -> np.ndarray:
   spot = environments % camera.pool.num_spots
   heading = torch.multinomial(camera.pool.clear_headings[spot].float(), 1).flatten()
   camera.place(environments, spot, heading * 2 * np.pi / HEADINGS, scene.env_origins)
+  for use, name in (("table", "table/wood"), ("box", "cube/paint")) if textures else ():
+    choice = camera.materials[use]
+    like = choice[torch.randint(len(choice), (count, 1), device=device)]
+    changed = torch.tensor([sim.mj_model.material(name).id], device=device)
+    camera.set_materials(environments, changed, like)
   images = camera.data.rgb.cpu().numpy()
   height, width = images.shape[1:3]
   grid = images.reshape(cfg.rows, cfg.columns, height, width, 3)

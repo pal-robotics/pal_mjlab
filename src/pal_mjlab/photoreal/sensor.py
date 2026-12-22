@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import mujoco
@@ -12,6 +13,7 @@ import warp as wp
 from mjlab.sensor import Sensor, SensorCfg
 
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I, CameraMount
+from pal_mjlab.photoreal.materials import add_library
 from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room, pack_srgb
 from pal_mjlab.photoreal.scene_pack import HEADINGS
 from pal_mjlab.photoreal.shadows import SceneShadows
@@ -30,6 +32,8 @@ class PhotorealCameraCfg(SensorCfg):
   """Folders of scene packs."""
   num_spots: int = 128
   """Most places to hold in GPU memory, 33 MB each."""
+  textures: str = ""
+  """A folder of textures that tables and objects can wear, as `add_library` reads it."""
   period: float = 0.04
   """Seconds between images; 0 draws at every step."""
   foreground: "Callable[..., Foreground] | None" = None
@@ -57,10 +61,15 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self.cfg = cfg
     self.camera_id = -1
     self._foreground: Foreground | None = None
+    self._uses: dict[str, list[str]] = {}
+    self.materials: dict[str, torch.Tensor] = {}
+    """For each use, such as "table", the numbers of the materials that suit it."""
 
   def edit_spec(self, scene_spec: mujoco.MjSpec, entities: "dict[str, Entity]") -> None:
     del entities
     self.cfg.mount.add_to(scene_spec)
+    if self.cfg.textures:
+      self._uses = add_library(scene_spec, Path(self.cfg.textures))
 
   def initialize(
     self,
@@ -76,6 +85,11 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self._data: mjwarp.Data = getattr(data, "struct", data)
     self._device = device
     self.camera_id = mj_model.camera(mount.name).id
+
+    self.materials = {
+      use: torch.tensor([mj_model.material(n).id for n in names], device=device)
+      for use, names in self._uses.items()
+    }
 
     num_envs = self._data.nworld
     self.pool = RoomPool(self.cfg.packs, self.cfg.num_spots, device)
@@ -129,6 +143,12 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     if env_origins is not None:
       self._floor[env_ids] = env_origins[env_ids, 2]
     self._to_place[env_ids] = True
+
+  def set_materials(
+    self, env_ids: torch.Tensor, changed: torch.Tensor, like: torch.Tensor
+  ) -> None:
+    """Make materials look like others in these environments, as in `Foreground`."""
+    self.foreground.set_materials(env_ids, changed, like)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)

@@ -1,5 +1,6 @@
 """The photoreal camera inside mjlab scenes and environments."""
 
+import json
 from pathlib import Path
 
 import mujoco
@@ -15,8 +16,9 @@ from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
 from mjlab.envs.mdp.events import reset_root_state_uniform, reset_scene_to_default
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
-from mjlab.scene import SceneCfg
+from mjlab.scene import Scene, SceneCfg
 from mjlab.sim import MujocoCfg, SimulationCfg
+from mjlab.sim.sim import Simulation
 from mjlab.tasks.manipulation.mdp.observations import camera_rgb
 from mjlab.terrains import TerrainEntityCfg
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I, CameraMount
@@ -24,6 +26,7 @@ from pal_mjlab.photoreal.look import LookCfg, look
 from pal_mjlab.photoreal.scene_pack import HEADINGS, find_floor, find_spots, make_pack
 from pal_mjlab.photoreal.sensor import PhotorealCameraCfg, randomize_room
 from photoreal_rooms import make_room
+from PIL import Image
 
 pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
 
@@ -48,6 +51,9 @@ class NoForeground:
     self.geom = wp.full(shape, -1, dtype=wp.int32, device=DEVICE)
 
   def set_environment(self, env_ids, index, yaw, strength) -> None:
+    pass
+
+  def set_materials(self, env_ids, changed, like) -> None:
     pass
 
   def draw(self, active) -> None:
@@ -295,6 +301,35 @@ def test_light_and_room_turn_together(tmp_path) -> None:
     assert abs(brighter_right(i, ball)) > 20
     assert (brighter_right(i, room) > 0) == (brighter_right(i, ball) > 0)
   assert (brighter_right(0, room) > 0) != (brighter_right(1, room) > 0)
+
+
+def test_materials_are_listed_by_use(folder, tmp_path) -> None:
+  library = {"_source": "made up"}
+  for name, uses in {
+    "oak": ["table"],
+    "card": ["box"],
+    "pine": ["table", "box"],
+  }.items():
+    (tmp_path / name).mkdir()
+    colour = np.zeros((8, 8, 3), np.uint8)
+    Image.fromarray(colour).save(tmp_path / name / "colour.png")
+    library[name] = {"for": uses, "metres": 1.0}
+  (tmp_path / "library.json").write_text(json.dumps(library))
+  camera = PhotorealCameraCfg(
+    name="camera", mount=MOUNT, packs=(str(folder),), textures=str(tmp_path)
+  )
+  robot = EntityCfg(spec_fn=_head_spec)
+  scene = Scene(
+    SceneCfg(num_envs=1, entities={"robot": robot}, sensors=(camera,)), DEVICE
+  )
+  sim = Simulation(1, SimulationCfg(), scene.compile(), DEVICE)
+  scene.initialize(sim.mj_model, sim.model, sim.data)
+  names = {
+    use: [sim.mj_model.material(int(i)).name.removeprefix("photoreal_") for i in ids]
+    for use, ids in scene["camera"].materials.items()
+  }
+
+  assert names == {"table": ["oak", "pine"], "box": ["card", "pine"]}
 
 
 def test_look_draws_a_grid_of_environments(folder) -> None:
