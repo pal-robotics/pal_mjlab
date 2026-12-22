@@ -17,6 +17,7 @@ from pal_mjlab.photoreal.demo_scene import manipulation_scene_cfg, write_default
 from pal_mjlab.photoreal.foreground import RaywarpForeground
 from pal_mjlab.photoreal.light import split_light
 from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
+from pal_mjlab.photoreal.shadows import SceneShadows
 
 _POSES = 16
 
@@ -79,7 +80,9 @@ def bench(cfg: BenchCfg) -> dict:
 
   camera = sim.mj_model.camera(TORSO_D435I.name).id
   shape = (num_envs, TORSO_D435I.height, TORSO_D435I.width)
-  images = wp.zeros(shape, dtype=wp.uint32, device=device)
+  images = wp.zeros(shape, dtype=wp.vec3h, device=device)
+  size = (TORSO_D435I.height, TORSO_D435I.width)
+  shadows = SceneShadows(sim.mj_model, sim.wp_model, sim.wp_data, *size)
   rooms = EnvRooms(num_envs, device)
   wp.to_torch(rooms.spot)[:] = (everyone % len(lights)).int()
   wp.to_torch(rooms.yaw)[:] = yaw
@@ -116,6 +119,7 @@ def bench(cfg: BenchCfg) -> dict:
           foreground,
           active,
           images,
+          shadows=shadows,
         )
         wp.synchronize_device(device)
         behind += time.perf_counter() - began

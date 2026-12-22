@@ -43,6 +43,9 @@ class NoForeground:
     self.linear = wp.zeros(shape, dtype=wp.vec3, device=DEVICE)
     self.coverage = wp.zeros(shape, dtype=wp.float32, device=DEVICE)
     self.distance = wp.full(shape, wp.inf, dtype=wp.float32, device=DEVICE)
+    self.indirect = wp.zeros(shape, dtype=wp.vec3h, device=DEVICE)
+    self.normal = wp.zeros(shape, dtype=wp.vec3h, device=DEVICE)
+    self.geom = wp.full(shape, -1, dtype=wp.int32, device=DEVICE)
 
   def set_environment(self, env_ids, index, yaw, strength) -> None:
     pass

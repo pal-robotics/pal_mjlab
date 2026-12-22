@@ -1,6 +1,5 @@
 """The simulated part of an image: robot, table and objects, lit by the room they are in."""
 
-import copy
 from typing import Protocol
 
 import mujoco
@@ -13,8 +12,7 @@ import warp as wp
 
 from pal_mjlab.photoreal.camera_mount import MAIN_LIGHT, CameraMount
 from pal_mjlab.photoreal.light import MainLight
-
-_HIDDEN_GROUP = 5
+from pal_mjlab.photoreal.shadows import without_ground
 
 
 class Foreground(Protocol):
@@ -26,6 +24,12 @@ class Foreground(Protocol):
   """float32, how much of the pixel is covered, 0 to 1."""
   distance: wp.array
   """float32, metres along the ray through the pixel's centre, inf where it hits nothing."""
+  indirect: wp.array
+  """vec3h, the part of the light at the pixel's centre that is not from the main light."""
+  normal: wp.array
+  """vec3h, which way the surface there faces, in the world."""
+  geom: wp.array
+  """int32, the geom there, -1 for none."""
 
   def set_environment(
     self,
@@ -88,14 +92,6 @@ class _ShownData:
     )
 
 
-def _without_ground(mj_model: mujoco.MjModel) -> mujoco.MjModel:
-  """The model with mjlab's terrain in a group that is not drawn: the room has a floor."""
-  terrain = mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_BODY, "terrain")
-  shown = copy.copy(mj_model)
-  shown.geom_group[shown.geom_bodyid == terrain] = _HIDDEN_GROUP
-  return shown
-
-
 def _furniture(mj_model: mujoco.MjModel) -> list[int]:
   """Geoms on mocap bodies, where mjlab puts whatever has no joints."""
   root = mj_model.body_rootid[mj_model.geom_bodyid]
@@ -129,7 +125,7 @@ class RaywarpForeground:
     )
     self._data = _ShownData(data)
     scene = rw_mujoco.scene(
-      _without_ground(mj_model),
+      without_ground(mj_model),
       model,
       self._data,
       adapter=rw_mujoco.Options(geom_groups=(0, 1, 2), use_skybox=False),
@@ -139,6 +135,9 @@ class RaywarpForeground:
       rgb=rw.settings.ColorOutput(alpha=True),
       hdr=rw.settings.FloatOutput(),
       depth=rw.settings.DepthOutput(convention="radial", miss="inf"),
+      indirect=rw.settings.FloatOutput(dtype="float16"),
+      normal=rw.settings.NormalOutput(dtype="float16"),
+      seg=rw.settings.IdOutput(),
     )
     settings = rw.RenderSettings().replace(rw.FAST)
     settings = settings.replace(
@@ -173,6 +172,9 @@ class RaywarpForeground:
     self._rgba = images.rgb.reshape(shape)
     self.linear = images.hdr.reshape(shape)
     self.distance = images.depth.reshape(shape)
+    self.indirect = images.indirect.reshape(shape)
+    self.normal = images.normal.reshape(shape)
+    self.geom = images.seg.reshape(shape)
     self.coverage = wp.zeros(shape, dtype=wp.float32, device=self._rgba.device)
     self._ids = wp.zeros(data.nworld, dtype=wp.int32, device=self._rgba.device)
     self._index = wp.to_torch(self._renderer.per_world["env.id"]).flatten()

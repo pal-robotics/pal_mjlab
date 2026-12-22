@@ -13,7 +13,7 @@ pytest.importorskip("mujoco_warp", minversion="4.2")
 from pal_mjlab.photoreal.bake import bake_probes, draw_splats
 from pal_mjlab.photoreal.cubemap import linear_to_srgb, srgb_to_linear
 from pal_mjlab.photoreal.report import psnr, random_views
-from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
+from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room, pack_srgb
 from pal_mjlab.photoreal.scene_pack import (
   HEADINGS,
   PROBE_OFFSETS,
@@ -71,6 +71,8 @@ def _draw(pool, pack, spot, position, rotation, yaw, origin, foreground=None, **
   out = kwargs.pop("out", None)
   if out is None:
     out = wp.zeros((count, HEIGHT, WIDTH), dtype=wp.uint32, device=DEVICE)
+  active = kwargs.pop("active", wp.ones(count, dtype=wp.int32, device=DEVICE))
+  linear = wp.zeros((count, HEIGHT, WIDTH), dtype=wp.vec3h, device=DEVICE)
   draw_room(
     pool,
     rooms,
@@ -78,10 +80,11 @@ def _draw(pool, pack, spot, position, rotation, yaw, origin, foreground=None, **
     wp.array((back @ rotation).astype(np.float32), dtype=wp.mat33, device=DEVICE),
     wp.array(np.float32([FOVY]), device=DEVICE),
     foreground or _empty(count),
-    kwargs.pop("active", wp.ones(count, dtype=wp.int32, device=DEVICE)),
-    out,
+    active,
+    linear,
     **kwargs,
   )
+  pack_srgb(linear, active, out)
   images = out.numpy().view(np.uint8).reshape(count, HEIGHT, WIDTH, 4)
   return images[..., :3].copy()
 
@@ -271,14 +274,14 @@ def test_inactive_environments_keep_their_image(pool, pack) -> None:
 @needs_gpu
 def test_environments_without_a_room_are_black(pool) -> None:
   rooms = EnvRooms(1, DEVICE)
-  out = wp.ones((1, HEIGHT, WIDTH), dtype=wp.uint32, device=DEVICE)
+  out = wp.ones((1, HEIGHT, WIDTH), dtype=wp.vec3h, device=DEVICE)
   camera = wp.zeros(1, dtype=wp.vec3, device=DEVICE)
   turn = wp.array(np.eye(3, dtype="f4")[None], dtype=wp.mat33, device=DEVICE)
   fovy = wp.array(np.float32([FOVY]), device=DEVICE)
   active = wp.ones(1, dtype=wp.int32, device=DEVICE)
   draw_room(pool, rooms, camera, turn, fovy, _empty(1), active, out)
 
-  assert (out.numpy() == 0xFF000000).all()
+  assert (out.numpy() == 0).all()
 
 
 @needs_gpu

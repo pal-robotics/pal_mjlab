@@ -12,8 +12,9 @@ import warp as wp
 from mjlab.sensor import Sensor, SensorCfg
 
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I, CameraMount
-from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
+from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room, pack_srgb
 from pal_mjlab.photoreal.scene_pack import HEADINGS
+from pal_mjlab.photoreal.shadows import SceneShadows
 
 if TYPE_CHECKING:
   from mjlab.entity import Entity
@@ -80,7 +81,10 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self.pool = RoomPool(self.cfg.packs, self.cfg.num_spots, device)
     self.rooms = EnvRooms(num_envs, device)
     shape = (num_envs, mount.height, mount.width)
+    self._linear = wp.zeros(shape, dtype=wp.vec3h, device=device)
     self._images = wp.zeros(shape, dtype=wp.uint32, device=device)
+    size = (mount.height, mount.width)
+    self._shadows = SceneShadows(mj_model, self._model, self._data, *size)
     self._active = wp.zeros(num_envs, dtype=wp.int32, device=device)
     # Seconds since the last image. Environments start, and restart, without one.
     self._age = torch.full((num_envs,), torch.inf, device=device)
@@ -160,8 +164,10 @@ class PhotorealCamera(Sensor[PhotorealImages]):
         self._model.cam_fovy[:, self.camera_id],
         self.foreground,
         self._active,
-        self._images,
+        self._linear,
+        shadows=self._shadows,
       )
+      pack_srgb(self._linear, self._active, self._images)
       self._drawn |= due
     height, width = self._images.shape[1:]
     channels = wp.to_torch(self._images).view(torch.uint8)

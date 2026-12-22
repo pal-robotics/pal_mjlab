@@ -16,21 +16,25 @@ from pal_mjlab.photoreal.light import (
   PEAK,
   MainLight,
   highlight,
+  map_directions,
   split_light,
 )
 from pal_mjlab.photoreal.scene_pack import PROBE_OFFSETS, ScenePack
 
 if TYPE_CHECKING:
   from pal_mjlab.photoreal.foreground import Foreground
+  from pal_mjlab.photoreal.shadows import SceneShadows
 
-_PROBES = len(PROBE_OFFSETS)
-_PerProbe = wp.types.vector(_PROBES, wp.float32)
+PROBES = len(PROBE_OFFSETS)
+_PerProbe = wp.types.vector(PROBES, wp.float32)
 _HOLE = 20.0
 """Distance given to the holes of a scan, metres. What the scan has can be farther."""
-_NOWHERE = 1e9
+NOWHERE = 1e9
 _RIM = 3
 """Side of the square of pixels in which something nearer spoils a colour."""
 _TABLE_HEIGHT = 0.9
+_BOUNCE = 0.35
+"""Share of the light that things in the way pass on themselves."""
 _DIMMEST_WHITE = 0.6
 """A scan whose brightest parts are darker than this shows no lamp or window."""
 wp.set_module_options(
@@ -39,7 +43,7 @@ wp.set_module_options(
 
 
 @wp.struct
-class _Panoramas:
+class Panoramas:
   colour: wp.array4d[
     wp.uint32
   ]  # sRGB, red in the lowest byte; the highest: see _mark_rims
@@ -47,6 +51,17 @@ class _Panoramas:
   position: wp.array[wp.vec3]
   nearest: wp.array[wp.float32]  # the smallest distance in each panorama
   to_linear: wp.array[wp.float32]
+
+
+@wp.struct
+class RoomLights:
+  """What lights each spot, in the room's axes."""
+
+  towards: wp.array[wp.vec3]
+  angle: wp.array[wp.float32]  # of the main light, radians, 0 where there is none
+  main: wp.array[wp.vec3]  # what it gives a surface that faces it
+  rest: wp.array[wp.vec3]  # what the rest of the room gives any surface, about
+  radiance: wp.array3d[wp.float32]  # how bright the rest is, as a small map
 
 
 class RoomPool:
@@ -69,15 +84,15 @@ class RoomPool:
     points = np.array([[*pack.spot_xy[i], pack.floor_z] for pack, i in chosen])
     self.spot_points = wp.array(points.astype("f4"), dtype=wp.vec3, device=device)
 
-    n, count = FACE_PIXELS, _PROBES * len(chosen)
-    images = _Panoramas()
+    n, count = FACE_PIXELS, PROBES * len(chosen)
+    images = Panoramas()
     images.colour = wp.empty((count, 6, n, n), dtype=wp.uint32, device=device)
     images.distance = wp.empty((count, 6, n, n), dtype=wp.float16, device=device)
     positions = np.empty((count, 3), np.float32)
     nearest = np.empty(count, np.float32)
     for spot, (pack, i) in enumerate(chosen):
-      here = slice(spot * _PROBES, (spot + 1) * _PROBES)
-      there = slice(i * _PROBES, (i + 1) * _PROBES)
+      here = slice(spot * PROBES, (spot + 1) * PROBES)
+      there = slice(i * PROBES, (i + 1) * PROBES)
       rgb = pack.probes.rgb[there].astype(np.uint32)
       packed = rgb[..., 0] | rgb[..., 1] << 8 | rgb[..., 2] << 16
       images.colour[here].assign(packed)
@@ -108,7 +123,7 @@ class RoomPool:
       if light is not None:
         away = self._distance_of(spot, light)
         x, y, z = away * light.direction
-        up = self.panoramas.position.numpy()[spot * _PROBES, 2]
+        up = self.panoramas.position.numpy()[spot * PROBES, 2]
         up -= self.spot_points.numpy()[spot, 2] + _TABLE_HEIGHT
         seen_from_table = np.array([x, y, z + up])
         seen_from_table /= np.linalg.norm(seen_from_table)
@@ -116,13 +131,33 @@ class RoomPool:
       lights.append((rest, light))
     return lights
 
+  @cached_property
+  def light_table(self) -> RoomLights:
+    """`lights` for kernels."""
+    device, table = self.spot_points.device, RoomLights()
+    maps = np.array([rest for rest, _ in self.lights])
+    none = MainLight(np.array([0.0, 0.0, 1.0]), np.zeros(3), 0.0)
+    main = [light or none for _, light in self.lights]
+    towards = np.array([light.direction for light in main], np.float32)
+    colour = np.array([light.colour for light in main], np.float32)
+    angle = np.radians([light.angle for light in main]).astype(np.float32)
+    _, area = map_directions(maps.shape[1])
+    mean = np.einsum("srcx,rc->sx", maps, area) / (4 * np.pi)
+    coarse = maps.mean(-1).reshape(len(maps), 16, maps.shape[1] // 16, 32, -1)
+    table.towards = wp.array(towards, dtype=wp.vec3, device=device)
+    table.main = wp.array(colour, dtype=wp.vec3, device=device)
+    table.angle = wp.array(angle, device=device)
+    table.rest = wp.array((np.pi * mean).astype("f4"), dtype=wp.vec3, device=device)
+    table.radiance = wp.array(coarse.mean((2, 4)).astype("f4"), device=device)
+    return table
+
   def _distance_of(self, spot: int, light: MainLight) -> float:
     """How far a light is from the camera, metres; a hole counts as far away."""
     rng = np.random.default_rng(0)
     beside = np.tan(np.radians(light.angle) / 4) * rng.uniform(-1, 1, (256, 3))
     towards = wp.array((light.direction + beside).astype("f4"), dtype=wp.vec3)
     found = wp.zeros(256, dtype=wp.float32, device=self.spot_points.device)
-    inputs = [self.panoramas, spot * _PROBES, towards.to(found.device)]
+    inputs = [self.panoramas, spot * PROBES, towards.to(found.device)]
     wp.launch(_measure, 256, inputs, [found], device=found.device)
     return float(np.median(found.numpy()))
 
@@ -143,7 +178,7 @@ class RoomPool:
     """(height, 2 height, 4): the colour of what the scan has, and how much it covers."""
     device = self.spot_points.device
     light = wp.zeros((height, 2 * height), dtype=wp.vec4, device=device)
-    inputs = [self.panoramas, spot * _PROBES, self._whites[spot], peak]
+    inputs = [self.panoramas, spot * PROBES, self._whites[spot], peak]
     wp.launch(_unroll, light.shape, inputs, [light], device=device)
     return light.numpy()
 
@@ -159,7 +194,7 @@ def _white(pack: ScenePack) -> float:
 
 @wp.kernel
 def _measure(
-  images: _Panoramas,
+  images: Panoramas,
   probe: wp.int32,
   directions: wp.array[wp.vec3],
   found: wp.array[wp.float32],
@@ -190,6 +225,7 @@ def draw_room(
   active: wp.array,
   out: wp.array,
   samples: int = 2,
+  shadows: "SceneShadows | None" = None,
 ) -> None:
   """Finish the images: the foreground, and the room wherever it leaves some of a pixel.
 
@@ -198,10 +234,11 @@ def draw_room(
     cam_mat: mat33 (num_envs,), camera to world.
     fovy: float32 (num_envs,) or (1,), vertical, degrees.
     active: int32 (num_envs,); environments at 0 keep their image.
-    out: uint32 (num_envs, height, width), sRGB with red in the lowest byte.
+    out: vec3h (num_envs, height, width), linear light, 1 is white.
     samples: rays per pixel, along each side.
+    shadows: what the simulation shades. Without it nothing is.
   """
-  cameras = _Cameras()
+  cameras = Cameras()
   cameras.spot_points = pool.spot_points
   cameras.spot, cameras.yaw, cameras.origin = rooms.spot, rooms.yaw, rooms.origin
   cameras.position, cameras.rotation, cameras.fovy = cam_pos, cam_mat, fovy
@@ -209,17 +246,23 @@ def draw_room(
   coverage, device = foreground.coverage, out.device
   ends = wp.empty(out.shape, dtype=wp.float32, device=device)
   wp.launch(_find_ends, out.shape, [*shown, coverage, active], [ends], device=device)
-  wp.launch(
-    _draw_room,
-    out.shape,
-    [*shown, foreground.linear, coverage, active, ends, samples],
-    [out],
-    device=device,
-  )
+  seen = [foreground.linear, coverage, active, ends, samples]
+  if shadows is None:
+    wp.launch(_draw_room, out.shape, [*shown, *seen], [out], device=device)
+    return
+  shade = shadows.cast(pool, cameras, foreground, ends, active)
+  shaded = [shade, pool.light_table, foreground.distance, foreground.indirect]
+  inputs = [*shown, *seen, *shaded]
+  wp.launch(_draw_shaded_room, out.shape, inputs, [out], device=device)
+
+
+def pack_srgb(linear: wp.array, active: wp.array, out: wp.array) -> None:
+  """Turn linear light into sRGB, uint32 with red in the lowest byte."""
+  wp.launch(_pack_srgb, out.shape, [linear, active], [out], device=out.device)
 
 
 @wp.func
-def _scanned_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.float32:
+def _scanned_at(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.float32:
   """The distance of what the scan has in a direction, 0 in a hole."""
   n = images.distance.shape[2]
   pixel = face_pixel(direction, n)
@@ -229,14 +272,14 @@ def _scanned_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.f
 
 
 @wp.func
-def _distance_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.float32:
+def _distance_at(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.float32:
   scanned = _scanned_at(images, probe, direction)
   return wp.where(scanned > 0.0, scanned, _HOLE)
 
 
 @wp.func
 def _light(
-  images: _Panoramas, probe: wp.int32, face: wp.int32, row: wp.int32, column: wp.int32
+  images: Panoramas, probe: wp.int32, face: wp.int32, row: wp.int32, column: wp.int32
 ) -> wp.vec3:
   packed = images.colour[probe, face, row, column]
   return wp.vec3(
@@ -247,7 +290,7 @@ def _light(
 
 
 @wp.func
-def _colour_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.vec3:
+def _colour_at(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.vec3:
   n = images.colour.shape[2]
   pixel = face_pixel(direction, n)
   face = wp.int32(pixel[0])
@@ -287,7 +330,7 @@ def _mark_rims(distance: wp.array4d[wp.float16], colour: wp.array4d[wp.uint32]):
 
 
 @wp.func
-def _is_rim(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.bool:
+def _is_rim(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.bool:
   n = images.colour.shape[2]
   pixel = face_pixel(direction, n)
   column = wp.clamp(wp.int32(wp.round(pixel[1])), 0, n - 1)
@@ -297,7 +340,7 @@ def _is_rim(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.bool:
 
 
 @wp.func
-def _surface_colour(images: _Panoramas, probe: wp.int32, point: wp.vec3) -> wp.vec3:
+def _surface_colour(images: Panoramas, probe: wp.int32, point: wp.vec3) -> wp.vec3:
   """Colour of the surface at a point that the panorama sees, relative to its centre.
 
   Of the four pixels around it, only those that show this surface count. Otherwise the rims
@@ -325,7 +368,7 @@ def _surface_colour(images: _Panoramas, probe: wp.int32, point: wp.vec3) -> wp.v
 
 @wp.func
 def _is_surface(
-  images: _Panoramas, spot: wp.int32, probe: wp.int32, point: wp.vec3
+  images: Panoramas, spot: wp.int32, probe: wp.int32, point: wp.vec3
 ) -> wp.bool:
   """Whether a panorama sees a surface at a point, and no two others see through it."""
   out = point - images.position[probe]
@@ -333,18 +376,67 @@ def _is_surface(
   if wp.abs(_distance_at(images, probe, out) - away) >= 0.01 * away:
     return False
   through = wp.int32(0)
-  for i in range(_PROBES):
-    out = point - images.position[spot * _PROBES + i]
+  for i in range(PROBES):
+    out = point - images.position[spot * PROBES + i]
     # Right beside something nearer it may have missed the point by a pixel.
-    if _scanned_at(images, spot * _PROBES + i, out) > 1.03 * wp.length(out):
-      if not _is_rim(images, spot * _PROBES + i, out):
+    if _scanned_at(images, spot * PROBES + i, out) > 1.03 * wp.length(out):
+      if not _is_rim(images, spot * PROBES + i, out):
         through += 1
   return through < 2
 
 
 @wp.func
+def surface_normal(
+  images: Panoramas, spot: wp.int32, point: wp.vec3, floor: wp.float32
+) -> wp.vec3:
+  """Which way the scanned surface at a point faces.
+
+  From the points around it in the panorama that sees it best, far enough apart for the
+  bumps of the scan not to matter.
+  """
+  up = wp.vec3(0.0, 0.0, 1.0)
+  if wp.abs(point[2] - floor) < 0.05:
+    return up
+  best, least = spot * PROBES, wp.float32(NOWHERE)
+  for i in range(PROBES):
+    out = point - images.position[spot * PROBES + i]
+    miss = wp.abs(_distance_at(images, spot * PROBES + i, out) - wp.length(out))
+    if miss < least:
+      best, least = spot * PROBES + i, miss
+  centre = images.position[best]
+  ahead = wp.normalize(point - centre)
+  right = wp.normalize(
+    wp.cross(ahead, wp.where(wp.abs(ahead[2]) < 0.9, up, wp.vec3(1.0, 0.0, 0.0)))
+  )
+  above = wp.cross(right, ahead)
+  here = ahead * _distance_at(images, best, ahead)
+  across = _step(images, best, ahead, right, here)
+  along = _step(images, best, ahead, above, here)
+  normal = wp.normalize(wp.cross(across, along))
+  return wp.where(wp.dot(normal, ahead) > 0.0, -normal, normal)
+
+
+@wp.func
+def _step(
+  images: Panoramas,
+  probe: wp.int32,
+  ahead: wp.vec3,
+  aside: wp.vec3,
+  here: wp.vec3,
+) -> wp.vec3:
+  """Along the surface from one side to the other, or where there is an edge, up to it."""
+  one, other = wp.normalize(ahead + 0.04 * aside), wp.normalize(ahead - 0.04 * aside)
+  forth = one * _distance_at(images, probe, one) - here
+  back = here - other * _distance_at(images, probe, other)
+  long, short = wp.length(forth), wp.length(back)
+  if wp.max(long, short) < 1.5 * wp.min(long, short):
+    return forth + back
+  return wp.where(long < short, forth, back)
+
+
+@wp.func
 def _hit(
-  images: _Panoramas,
+  images: Panoramas,
   spot: wp.int32,
   probe: wp.int32,
   camera: wp.vec3,
@@ -394,7 +486,7 @@ def _hit(
 
 @wp.func
 def _settle_once(
-  images: _Panoramas,
+  images: Panoramas,
   probe: wp.int32,
   start: wp.vec3,
   direction: wp.vec3,
@@ -406,7 +498,7 @@ def _settle_once(
 
 @wp.func
 def _settle(
-  images: _Panoramas,
+  images: Panoramas,
   probe: wp.int32,
   start: wp.vec3,
   direction: wp.vec3,
@@ -421,7 +513,7 @@ def _settle(
 
 @wp.func
 def _look(
-  images: _Panoramas,
+  images: Panoramas,
   spot: wp.int32,
   camera: wp.vec3,
   direction: wp.vec3,
@@ -434,12 +526,12 @@ def _look(
   idea of what is there.
   """
   away = _PerProbe()
-  end, least, closest = wp.float32(_NOWHERE), wp.float32(_NOWHERE), wp.int32(0)
-  for i in range(_PROBES):
-    probe = spot * _PROBES + i
+  end, least, closest = wp.float32(NOWHERE), wp.float32(NOWHERE), wp.int32(0)
+  for i in range(PROBES):
+    probe = spot * PROBES + i
     start = camera - images.position[probe]
     for g in range(3):
-      if away[i] == 0.0 and guesses[g] < _NOWHERE:
+      if away[i] == 0.0 and guesses[g] < NOWHERE:
         t = _settle(images, probe, start, direction, guesses[g])
         if _is_surface(images, spot, probe, camera + direction * t):
           away[i] = t
@@ -447,7 +539,7 @@ def _look(
     aside = wp.length_sq(start)
     if aside < least:
       least, closest = aside, probe
-  if end == _NOWHERE:
+  if end == NOWHERE:
     start = camera - images.position[closest]
     # Mostly at the rim of something, where the search flips between it and what is behind.
     t = _settle(images, closest, start, direction, _HOLE)
@@ -455,14 +547,14 @@ def _look(
     return _colour_at(images, closest, start + direction * t)
 
   colour, total = wp.vec3(0.0), wp.float32(0.0)
-  for i in range(_PROBES):
+  for i in range(PROBES):
     if away[i] > 0.0 and away[i] < 1.03 * end:
-      start = camera - images.position[spot * _PROBES + i]
+      start = camera - images.position[spot * PROBES + i]
       point = start + direction * away[i]
       weight = 1.0 / (wp.length_sq(start) + 1e-6)
-      if _is_rim(images, spot * _PROBES + i, point):
+      if _is_rim(images, spot * PROBES + i, point):
         weight *= 0.01  # another panorama may see it clean
-      colour += weight * _surface_colour(images, spot * _PROBES + i, point)
+      colour += weight * _surface_colour(images, spot * PROBES + i, point)
       total += weight
   return colour / total
 
@@ -475,7 +567,7 @@ def _srgb8(light: wp.float32) -> wp.uint32:
 
 
 @wp.struct
-class _Cameras:
+class Cameras:
   """Every environment's camera and the room it is in."""
 
   spot_points: wp.array[wp.vec3]
@@ -488,7 +580,7 @@ class _Cameras:
 
 
 @wp.func
-def _place_in_room(cameras: _Cameras, i: wp.int32) -> wp.vec3:
+def place_in_room(cameras: Cameras, i: wp.int32) -> wp.vec3:
   up = wp.vec3(0.0, 0.0, 1.0)
   into_room = wp.quat_from_axis_angle(up, cameras.yaw[i])
   offset = wp.quat_rotate(into_room, cameras.position[i] - cameras.origin[i])
@@ -496,8 +588,8 @@ def _place_in_room(cameras: _Cameras, i: wp.int32) -> wp.vec3:
 
 
 @wp.func
-def _ray_in_room(
-  cameras: _Cameras,
+def ray_in_room(
+  cameras: Cameras,
   i: wp.int32,
   column: wp.float32,
   row: wp.float32,
@@ -516,64 +608,169 @@ def _ray_in_room(
 
 @wp.kernel
 def _find_ends(
-  images: _Panoramas,
-  cameras: _Cameras,
+  images: Panoramas,
+  cameras: Cameras,
   coverage: wp.array3d[wp.float32],
   active: wp.array[wp.int32],
   ends: wp.array3d[wp.float32],
 ):
   """How far the room is from the camera at the centre of every pixel that shows it."""
   i, row, column = wp.tid()
-  ends[i, row, column] = _NOWHERE
+  ends[i, row, column] = NOWHERE
   spot = cameras.spot[i]
   if active[i] == 0 or spot < 0 or coverage[i, row, column] >= 1.0:
     return
-  camera = _place_in_room(cameras, i)
+  camera = place_in_room(cameras, i)
   x, y = wp.float32(column) + 0.5, wp.float32(row) + 0.5
-  direction = _ray_in_room(cameras, i, x, y, ends.shape[2], ends.shape[1])
-  end = wp.float32(_NOWHERE)
-  for k in range(_PROBES):
-    away = _hit(images, spot, spot * _PROBES + k, camera, direction)
+  direction = ray_in_room(cameras, i, x, y, ends.shape[2], ends.shape[1])
+  end = wp.float32(NOWHERE)
+  for k in range(PROBES):
+    away = _hit(images, spot, spot * PROBES + k, camera, direction)
     if away > 0.0:
       end = wp.min(end, away)
   ends[i, row, column] = end
 
 
+@wp.func
+def _room_light(
+  images: Panoramas,
+  cameras: Cameras,
+  ends: wp.array3d[wp.float32],
+  samples: wp.int32,
+  i: wp.int32,
+  row: wp.int32,
+  column: wp.int32,
+) -> wp.vec3:
+  """Mean light of the room over a pixel."""
+  height, width = ends.shape[1], ends.shape[2]
+  # A ray beside the centre may hit something that only a neighbour's centre hits.
+  around = wp.float32(NOWHERE)
+  for k in range(9):
+    beside = wp.clamp(column + k % 3 - 1, 0, width - 1)
+    around = wp.min(around, ends[i, wp.clamp(row + k // 3 - 1, 0, height - 1), beside])
+  guesses = wp.vec3(around, ends[i, row, column], _HOLE)
+  camera = place_in_room(cameras, i)
+  room = wp.vec3(0.0)
+  for k in range(samples * samples):
+    x = wp.float32(column) + (wp.float32(k % samples) + 0.5) / wp.float32(samples)
+    y = wp.float32(row) + (wp.float32(k // samples) + 0.5) / wp.float32(samples)
+    direction = ray_in_room(cameras, i, x, y, width, height)
+    room += _look(images, cameras.spot[i], camera, direction, guesses)
+  return room / wp.float32(samples * samples)
+
+
 @wp.kernel
 def _draw_room(
-  images: _Panoramas,
-  cameras: _Cameras,
+  images: Panoramas,
+  cameras: Cameras,
   linear: wp.array3d[wp.vec3],
   coverage: wp.array3d[wp.float32],
   active: wp.array[wp.int32],
   ends: wp.array3d[wp.float32],
   samples: wp.int32,
+  out: wp.array3d[wp.vec3h],
+):
+  i, row, column = wp.tid()
+  if active[i] == 0:
+    return
+  light = wp.vec3(linear[i, row, column])
+  covered = coverage[i, row, column]
+  if covered < 1.0 and cameras.spot[i] >= 0:
+    room = _room_light(images, cameras, ends, samples, i, row, column)
+    light += (1.0 - covered) * room
+  out[i, row, column] = wp.vec3h(light)
+
+
+@wp.func
+def _shade_at(
+  shade: wp.array3d[wp.uint32],
+  distance: wp.array3d[wp.float32],
+  what: wp.int32,
+  i: wp.int32,
+  row: wp.int32,
+  column: wp.int32,
+) -> wp.vec3:
+  """The shade on one of the surfaces of a pixel: see `SceneShadows.shade`.
+
+  The mean over the pixels around it that show the same surface. Their rays cover all
+  directions in turn, in squares of 4 pixels.
+  """
+  here = distance[i, row, column]
+  total, weights = wp.vec3(0.0), wp.float32(0.0)
+  for k in range(25):
+    down, across = k // 5 - 2, k % 5 - 2
+    y, x = row + down, column + across
+    if y < 0 or x < 0 or y >= shade.shape[1] or x >= shade.shape[2]:
+      continue
+    packed = shade[i, y, x]
+    if wp.int32(packed >> wp.uint32(24)) != what:
+      continue
+    if here < NOWHERE and wp.abs(distance[i, y, x] - here) > 0.04 * here:
+      continue
+    weight = wp.where(wp.abs(down) == 2, 0.5, 1.0) * wp.where(
+      wp.abs(across) == 2, 0.5, 1.0
+    )
+    total += weight * wp.vec3(
+      wp.float32(packed & wp.uint32(255)),
+      wp.float32((packed >> wp.uint32(8)) & wp.uint32(255)),
+      wp.float32((packed >> wp.uint32(16)) & wp.uint32(255)),
+    )
+    weights += weight
+  if weights == 0.0:
+    return wp.vec3(1.0, 0.0, 0.0)
+  mean = total / (255.0 * weights)
+  # What blocks light has some of its own to give.
+  around = mean[0] / (1.0 - _BOUNCE * (1.0 - mean[0]))
+  return wp.vec3(around, mean[1], mean[2])
+
+
+@wp.kernel
+def _draw_shaded_room(
+  images: Panoramas,
+  cameras: Cameras,
+  linear: wp.array3d[wp.vec3],
+  coverage: wp.array3d[wp.float32],
+  active: wp.array[wp.int32],
+  ends: wp.array3d[wp.float32],
+  samples: wp.int32,
+  shade: wp.array3d[wp.uint32],
+  lights: RoomLights,
+  distance: wp.array3d[wp.float32],
+  indirect: wp.array3d[wp.vec3h],
+  out: wp.array3d[wp.vec3h],
+):
+  i, row, column = wp.tid()
+  if active[i] == 0:
+    return
+  light = wp.vec3(linear[i, row, column])
+  covered = coverage[i, row, column]
+  spot = cameras.spot[i]
+  if covered > 0.0 and spot >= 0:
+    arrives = _shade_at(shade, distance, 1, i, row, column)[0]
+    lost = (1.0 - arrives) * covered * wp.vec3(indirect[i, row, column])
+    light = wp.max(light - lost, arrives * light)
+  if covered < 1.0 and spot >= 0:
+    room = _room_light(images, cameras, ends, samples, i, row, column)
+    found = _shade_at(shade, ends, 2, i, row, column)
+    rest, main = lights.rest[spot], lights.main[spot]
+    for k in range(3):
+      whole_light = rest[k] + found[2] * main[k]
+      arriving = found[0] * rest[k] + found[1] * main[k]
+      room[k] = room[k] * wp.min(arriving / wp.max(whole_light, 1e-6), 1.0)
+    light += (1.0 - covered) * room
+  out[i, row, column] = wp.vec3h(light)
+
+
+@wp.kernel
+def _pack_srgb(
+  linear: wp.array3d[wp.vec3h],
+  active: wp.array[wp.int32],
   out: wp.array3d[wp.uint32],
 ):
   i, row, column = wp.tid()
   if active[i] == 0:
     return
-  height, width = out.shape[1], out.shape[2]
-  light = linear[i, row, column]
-  covered = coverage[i, row, column]
-  spot = cameras.spot[i]
-  if covered < 1.0 and spot >= 0:
-    # A ray beside the centre may hit something that only a neighbour's centre hits.
-    around = wp.float32(_NOWHERE)
-    for k in range(9):
-      beside = wp.clamp(column + k % 3 - 1, 0, width - 1)
-      around = wp.min(
-        around, ends[i, wp.clamp(row + k // 3 - 1, 0, height - 1), beside]
-      )
-    guesses = wp.vec3(around, ends[i, row, column], _HOLE)
-    camera = _place_in_room(cameras, i)
-    room = wp.vec3(0.0)
-    for k in range(samples * samples):
-      x = wp.float32(column) + (wp.float32(k % samples) + 0.5) / wp.float32(samples)
-      y = wp.float32(row) + (wp.float32(k // samples) + 0.5) / wp.float32(samples)
-      direction = _ray_in_room(cameras, i, x, y, width, height)
-      room += _look(images, spot, camera, direction, guesses)
-    light += (1.0 - covered) / wp.float32(samples * samples) * room
+  light = wp.vec3(linear[i, row, column])
   out[i, row, column] = (
     _srgb8(light[0])
     | (_srgb8(light[1]) << wp.uint32(8))
@@ -584,7 +781,7 @@ def _draw_room(
 
 @wp.kernel
 def _unroll(
-  images: _Panoramas,
+  images: Panoramas,
   probe: wp.int32,
   white: wp.float32,
   peak: wp.float32,
