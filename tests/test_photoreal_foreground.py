@@ -16,6 +16,7 @@ from pal_mjlab.photoreal.demo_scene import (  # noqa: E402
   manipulation_scene_cfg,
   write_default_state,
 )
+from pal_mjlab.photoreal.light import MainLight  # noqa: E402
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import (  # noqa: E402
   KANGAROO_FULL_XML,
 )
@@ -30,7 +31,9 @@ def _foreground(*args, **kwargs):
   pytest.importorskip("raywarp")
   from pal_mjlab.photoreal.foreground import RaywarpForeground
 
-  return RaywarpForeground(*args, **kwargs)
+  mj_model, model, data, mount, lights = args
+  lights = [light if isinstance(light, tuple) else (light, None) for light in lights]
+  return RaywarpForeground(mj_model, model, data, mount, lights, **kwargs)
 
 
 def _images(foreground) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -45,11 +48,12 @@ def _all(num_envs: int) -> wp.array:
   return wp.ones(num_envs, dtype=wp.int32, device=DEVICE)
 
 
-def _turn(foreground, index: list[int], yaw: list[float]) -> None:
+def _turn(foreground, index: list[int], yaw: list[float], strength=1.0) -> None:
   foreground.set_environment(
     torch.arange(len(index), device=DEVICE),
     torch.tensor(index, device=DEVICE),
     torch.tensor(yaw, device=DEVICE),
+    torch.full((len(index),), strength, device=DEVICE),
   )
 
 
@@ -75,6 +79,41 @@ def _ball(environments: list[np.ndarray], num_envs: int = 1, **kwargs):
     body.add_geom(type=sphere, size=[0.5, 0, 0], material="matt")
 
   return _from_above(add_geom, environments, num_envs, **kwargs)
+
+
+DIM = WHITE * np.float32(0.1)
+# From +x, 45 degrees up. A white surface that faces it is as bright as white paper.
+LAMP = MainLight(np.array([1.0, 0.0, 1.0]) / np.sqrt(2), np.full(3, np.pi), 3.0)
+
+
+def _ball_over_plate(lights, num_envs: int = 1, **kwargs):
+  """A ball 0.4 m above a plate, so that its shadow falls beside it."""
+
+  def add_geoms(body) -> None:
+    geom = mujoco.mjtGeom
+    body.add_geom(type=geom.mjGEOM_BOX, size=[2, 2, 0.05], pos=[0, 0, -0.05])
+    body.add_geom(type=geom.mjGEOM_SPHERE, size=[0.15, 0, 0], pos=[0, 0, 0.4])
+    for geom in body.geoms:
+      geom.material = "matt"
+
+  return _from_above(add_geoms, lights, num_envs, **kwargs)
+
+
+def _shadow(image: np.ndarray) -> tuple[np.ndarray, int, int]:
+  """The shadow on the plate, seen from above without the ball itself.
+
+  Where it is from the ball (x to the right, y up), and how many pixels are in full shadow and
+  in half shadow.
+  """
+  light = image.mean(-1)
+  row, column = np.indices(light.shape)
+  plate = np.hypot(row - 31.5, column - 31.5) > 8
+  lit = np.median(light[plate])
+  dark = plate & (light < 0.1 + 0.05 * lit)
+  half = plate & (light > 0.1 + 0.05 * lit) & (light < 0.95 * lit)
+  assert dark.sum() > 20, "nothing casts a shadow"
+  away = np.array([column[dark].mean() - 31.5, 31.5 - row[dark].mean()])
+  return away, dark.sum(), half.sum()
 
 
 @pytest.fixture(scope="module")
@@ -198,6 +237,93 @@ def test_light_turns_with_yaw() -> None:
 
   assert right[0] > 1.5 * left[0] and 0.9 < up[0] / down[0] < 1.1
   assert up[1] > 1.5 * down[1] and 0.9 < right[1] / left[1] < 1.1
+
+
+@needs_gpu
+def test_main_light_is_as_bright_as_it_was_in_the_room() -> None:
+  scene = _ball_over_plate([(DIM, LAMP)])
+  _turn(scene, [0], [0.0])
+  scene.draw(_all(1))
+  # A corner of the plate, which the light reaches at 45 degrees.
+  assert scene.linear.numpy()[0, 2, 2] == pytest.approx(0.1 + np.sqrt(0.5), rel=0.05)
+
+
+@needs_gpu
+def test_side_towards_the_main_light_is_brighter() -> None:
+  ball = _ball([(DIM, LAMP)])
+  _turn(ball, [0], [0.0])
+  ball.draw(_all(1))
+  light = ball.linear.numpy()[0].sum(-1)
+
+  assert light[:, 40:].sum() > 2 * light[:, :24].sum()
+
+
+@needs_gpu
+def test_shadow_falls_away_from_the_light_and_turns_with_it() -> None:
+  scene = _ball_over_plate([(DIM, LAMP)], num_envs=2)
+  _turn(scene, [0, 0], [0.0, np.pi / 2])
+  scene.draw(_all(2))
+  first, second = (_shadow(image)[0] for image in scene.linear.numpy())
+  angles = [np.degrees(np.arctan2(v[1], v[0])) for v in (first, second)]
+
+  assert abs(angles[0]) == pytest.approx(180, abs=5)
+  assert angles[1] == pytest.approx(-90, abs=5)
+  # The ball is 0.4 m up and the light at 45 degrees. The plate is 1.6 m wide in the image.
+  assert -first[0] * 1.6 / 64 == pytest.approx(0.4, abs=0.06)
+
+
+@needs_gpu
+def test_wide_lights_have_soft_shadows() -> None:
+  wide = MainLight(LAMP.direction, LAMP.colour, 15.0)
+  half = []
+  for lamp in (LAMP, wide):
+    scene = _ball_over_plate([(DIM, lamp)])
+    _turn(scene, [0], [0.0])
+    scene.draw(_all(1))
+    half.append(_shadow(scene.linear.numpy()[0])[2])
+
+  assert half[1] > 2 * half[0]
+
+
+@needs_gpu
+def test_strength_dims_only_the_main_light() -> None:
+  scene = _ball_over_plate([(DIM, LAMP), (DIM, None)], num_envs=2)
+  _turn(scene, [0, 1], [0.0, 0.0], strength=0.0)
+  scene.draw(_all(2))
+  off, none = scene.linear.numpy()
+  _turn(scene, [0, 1], [0.0, 0.0], strength=2.0)
+  scene.draw(_all(2))
+  double, still_none = scene.linear.numpy()
+
+  assert np.allclose(off, none, atol=1e-5)
+  assert np.allclose(none, still_none, atol=1e-5)
+  assert double[2, 2] == pytest.approx(0.1 + 2 * np.sqrt(0.5), rel=0.05)
+
+
+@needs_gpu
+def test_other_environments_keep_their_light() -> None:
+  scene = _ball_over_plate([(DIM, LAMP), (DIM, None)], num_envs=2)
+  _turn(scene, [0, 0], [0.0, 1.0])
+  scene.draw(_all(2))
+  before = scene.linear.numpy().copy()
+  _turn(scene, [1], [0.0])  # only environment 0
+  scene.draw(_all(2))
+  after = scene.linear.numpy()
+
+  assert np.allclose(after[1], before[1], atol=1e-5)
+  assert np.abs(after[0] - before[0]).max() > 0.1
+
+
+@needs_gpu
+def test_distance_is_along_the_ray() -> None:
+  scene = _ball_over_plate([DIM])
+  scene.draw(_all(1))
+  distance = scene.distance.numpy()[0]
+  across = np.tan(np.radians(15)) * (np.arange(64) + 0.5 - 32) / 32
+  expected = 3 * np.sqrt(1 + across[2] ** 2 + across[5] ** 2)
+
+  assert distance[2, 5] == pytest.approx(expected, rel=1e-3)
+  assert distance[32, 32] == pytest.approx(3 - 0.55, abs=0.01)
 
 
 @needs_gpu

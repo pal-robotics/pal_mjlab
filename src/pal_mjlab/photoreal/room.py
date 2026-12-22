@@ -1,6 +1,7 @@
 """The room behind the robot: panoramas on the GPU, looked up ray by ray."""
 
 from collections.abc import Sequence
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +30,7 @@ _HOLE = 20.0
 _NOWHERE = 1e9
 _RIM = 3
 """Side of the square of pixels in which something nearer spoils a colour."""
+_TABLE_HEIGHT = 0.9
 _DIMMEST_WHITE = 0.6
 """A scan whose brightest parts are darker than this shows no lamp or window."""
 wp.set_module_options(
@@ -95,8 +97,34 @@ class RoomPool:
 
   @cached_property
   def lights(self) -> list[tuple[np.ndarray, MainLight | None]]:
-    """What lights a robot at each spot: a map, and the main light, which it leaves out."""
-    return [split_light(self.equirect(s, PEAK)) for s in range(self.num_spots)]
+    """What lights a robot at each spot: a map, and the main light, which it leaves out.
+
+    The map is what the camera's place sees. The main light comes from where it is for a table
+    below the camera, about 10 degrees higher for a window 3 m away.
+    """
+    lights = []
+    for spot in range(self.num_spots):
+      rest, light = split_light(self.equirect(spot, PEAK))
+      if light is not None:
+        away = self._distance_of(spot, light)
+        x, y, z = away * light.direction
+        up = self.panoramas.position.numpy()[spot * _PROBES, 2]
+        up -= self.spot_points.numpy()[spot, 2] + _TABLE_HEIGHT
+        seen_from_table = np.array([x, y, z + up])
+        seen_from_table /= np.linalg.norm(seen_from_table)
+        light = replace(light, direction=seen_from_table)
+      lights.append((rest, light))
+    return lights
+
+  def _distance_of(self, spot: int, light: MainLight) -> float:
+    """How far a light is from the camera, metres; a hole counts as far away."""
+    rng = np.random.default_rng(0)
+    beside = np.tan(np.radians(light.angle) / 4) * rng.uniform(-1, 1, (256, 3))
+    towards = wp.array((light.direction + beside).astype("f4"), dtype=wp.vec3)
+    found = wp.zeros(256, dtype=wp.float32, device=self.spot_points.device)
+    inputs = [self.panoramas, spot * _PROBES, towards.to(found.device)]
+    wp.launch(_measure, 256, inputs, [found], device=found.device)
+    return float(np.median(found.numpy()))
 
   def equirect(self, spot: int, peak: float = 1.0, height: int = 128) -> np.ndarray:
     """The light at this spot, laid out as `Foreground` wants its maps.
@@ -127,6 +155,17 @@ def _white(pack: ScenePack) -> float:
   return max(
     float(srgb_to_linear(np.percentile(darkest_channel, 99.9) / 255)), _DIMMEST_WHITE
   )
+
+
+@wp.kernel
+def _measure(
+  images: _Panoramas,
+  probe: wp.int32,
+  directions: wp.array[wp.vec3],
+  found: wp.array[wp.float32],
+):
+  i = wp.tid()
+  found[i] = _distance_at(images, probe, directions[i])
 
 
 class EnvRooms:

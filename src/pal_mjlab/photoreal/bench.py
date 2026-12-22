@@ -15,6 +15,7 @@ from mjlab.sim.sim import Simulation
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
 from pal_mjlab.photoreal.demo_scene import manipulation_scene_cfg, write_default_state
 from pal_mjlab.photoreal.foreground import RaywarpForeground
+from pal_mjlab.photoreal.light import split_light
 from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
 
 _POSES = 16
@@ -63,22 +64,24 @@ def bench(cfg: BenchCfg) -> dict:
 
   pool = RoomPool(cfg.packs, cfg.environments, device) if cfg.packs else None
   if pool is None:
-    maps = _environments(cfg.environments)
+    lights = [split_light(room) for room in _environments(cfg.environments)]
   else:
-    maps = [pool.equirect(spot) for spot in range(pool.num_spots)]
+    lights = pool.lights
   foreground = RaywarpForeground(
-    sim.mj_model, sim.wp_model, sim.wp_data, TORSO_D435I, maps, cfg.samples
+    sim.mj_model, sim.wp_model, sim.wp_data, TORSO_D435I, lights, cfg.samples
   )
   everyone = torch.arange(num_envs, device=device)
   yaw = torch.rand(num_envs, device=device) * 2 * torch.pi
-  foreground.set_environment(everyone, everyone % len(maps), -yaw)
+  foreground.set_environment(
+    everyone, everyone % len(lights), -yaw, torch.ones_like(yaw)
+  )
   active = wp.ones(num_envs, dtype=wp.int32, device=device)
 
   camera = sim.mj_model.camera(TORSO_D435I.name).id
   shape = (num_envs, TORSO_D435I.height, TORSO_D435I.width)
   images = wp.zeros(shape, dtype=wp.uint32, device=device)
   rooms = EnvRooms(num_envs, device)
-  wp.to_torch(rooms.spot)[:] = (everyone % len(maps)).int()
+  wp.to_torch(rooms.spot)[:] = (everyone % len(lights)).int()
   wp.to_torch(rooms.yaw)[:] = yaw
   wp.to_torch(rooms.origin)[:] = scene.env_origins
 
@@ -124,7 +127,7 @@ def bench(cfg: BenchCfg) -> dict:
   return {
     "num_envs": num_envs,
     "samples": cfg.samples**2,
-    "places": len(maps),
+    "places": len(lights),
     "foreground_images_per_s": round(drawn / simulated),
     "room_images_per_s": round(drawn / behind) if pool else None,
     "total_images_per_s": round(drawn / (simulated + behind)) if pool else None,

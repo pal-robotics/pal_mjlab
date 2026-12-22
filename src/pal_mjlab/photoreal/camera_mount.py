@@ -1,8 +1,11 @@
-"""Where a camera sits on the robot, and what it sees."""
+"""Where a camera sits on the robot, and the light it needs in the scene."""
 
 from dataclasses import dataclass
 
 import mujoco
+
+MAIN_LIGHT = "room_main_light"
+"""The light that stands for a room's window or lamp. The physics does not know it."""
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,9 @@ class CameraMount:
       fovy=self.fovy,
       resolution=[self.width, self.height],
     )
+    if not any(light.name == MAIN_LIGHT for light in spec.lights):
+      kind = mujoco.mjtLightType.mjLIGHT_DIRECTIONAL
+      spec.worldbody.add_light(name=MAIN_LIGHT, type=kind, castshadow=True)
 
 
 # The colour camera of the upper front D435i, where kangaroo_description has it. The simple

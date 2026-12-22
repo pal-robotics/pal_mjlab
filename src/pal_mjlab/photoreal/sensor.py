@@ -101,9 +101,8 @@ class PhotorealCamera(Sensor[PhotorealImages]):
         from pal_mjlab.photoreal.foreground import RaywarpForeground
 
         build = RaywarpForeground
-      maps = [self.pool.equirect(spot) for spot in range(self.pool.num_spots)]
       self._foreground = build(
-        self._mj_model, self._model, self._data, self.cfg.mount, maps
+        self._mj_model, self._model, self._data, self.cfg.mount, self.pool.lights
       )
       self._light(torch.arange(self._data.nworld, device=self._device))
     return self._foreground
@@ -191,7 +190,7 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     assert self._foreground is not None
     spot = wp.to_torch(self.rooms.spot)[env_ids].clamp(min=0)
     yaw = wp.to_torch(self.rooms.yaw)[env_ids]
-    self._foreground.set_environment(env_ids, spot, -yaw)
+    self._foreground.set_environment(env_ids, spot, -yaw, torch.ones_like(yaw))
 
 
 def randomize_room(

@@ -303,7 +303,9 @@ def test_equirect_matches_the_panorama(pool, pack) -> None:
 @needs_gpu
 def test_window_is_the_main_light(pool, pack) -> None:
   rest, light = pool.lights[0]
-  to_window = np.array([3.5, 0.5, 1.6]) - pack.probes.position[0]
+  # From the height of a table, where the light matters, not from the camera above it.
+  at_table = np.array([*pack.probes.position[0, :2], pack.floor_z + 0.9])
+  to_window = np.array([3.5, 0.5, 1.6]) - at_table
 
   assert light is not None
   assert light.direction @ to_window / np.linalg.norm(to_window) > np.cos(np.radians(3))

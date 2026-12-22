@@ -11,7 +11,8 @@ import raywarp.integrations.mujoco as rw_mujoco
 import torch
 import warp as wp
 
-from pal_mjlab.photoreal.camera_mount import CameraMount
+from pal_mjlab.photoreal.camera_mount import MAIN_LIGHT, CameraMount
+from pal_mjlab.photoreal.light import MainLight
 
 _HIDDEN_GROUP = 5
 
@@ -27,9 +28,16 @@ class Foreground(Protocol):
   """float32, metres along the ray through the pixel's centre, inf where it hits nothing."""
 
   def set_environment(
-    self, env_ids: torch.Tensor, index: torch.Tensor, yaw: torch.Tensor
+    self,
+    env_ids: torch.Tensor,
+    index: torch.Tensor,
+    yaw: torch.Tensor,
+    strength: torch.Tensor,
   ) -> None:
-    """Light these environments with one of the maps, turned about the vertical (radians)."""
+    """Light these environments with one of the lights, turned about the vertical (radians).
+
+    `strength` multiplies the main light; 1 leaves it as it was found.
+    """
     ...
 
   def draw(self, active: wp.array) -> None:
@@ -56,13 +64,18 @@ def _rotation_matrices(quats: wp.array2d[wp.quat], matrices: wp.array2d[wp.mat33
   matrices[i, geom] = wp.quat_to_matrix(wp.quat(q[1], q[2], q[3], q[0]))
 
 
-class _DataWithMatrices:
-  """MuJoCo 4.2's data with `geom_xmat`, which it no longer has and raywarp 0.4.0 reads."""
+class _ShownData:
+  """MuJoCo's data as raywarp 0.4.0 wants it.
+
+  It has `geom_xmat`, which MuJoCo 4.2 dropped, and lights of its own, so that the main light
+  can come from a different side in every environment.
+  """
 
   def __init__(self, data: mjwarp.Data) -> None:
     self._data = data
     shape, device = data.geom_xquat.shape, data.geom_xquat.device
     self.geom_xmat = wp.zeros(shape, dtype=wp.mat33, device=device)
+    self.light_xdir = wp.clone(data.light_xdir)
     self.update()
 
   def __getattr__(self, name: str):
@@ -92,8 +105,9 @@ def _furniture(mj_model: mujoco.MjModel) -> list[int]:
 class RaywarpForeground:
   """A `Foreground` drawn by raywarp.
 
-  Environments are equirectangular maps, (h, 2h, 3) linear radiance: the top row looks up, the
-  centre column along +x, and +y is a quarter of the width to its left.
+  Lights are an equirectangular map each, (h, 2h, 3) linear radiance, and the main light, which
+  the map leaves out. The map's top row looks up, its centre column along +x, and +y is a
+  quarter of the width to its left.
 
   A pixel is the mean of `samples` x `samples` rays: 2 gives soft edges, 1 is almost four
   times faster.
@@ -105,15 +119,15 @@ class RaywarpForeground:
     model: mjwarp.Model,
     data: mjwarp.Data,
     mount: CameraMount,
-    environments: list[np.ndarray],
+    lights: list[tuple[np.ndarray, MainLight | None]],
     samples: int = 2,
   ) -> None:
     lighting = rw.Lighting(
-      envmap=[e.astype(np.float32) for e in environments],
+      envmap=[light_map.astype(np.float32) for light_map, _ in lights],
       envmap_intensity=1.0,
       replace=True,  # the room is the only light, not MuJoCo's headlight
     )
-    self._data = _DataWithMatrices(data)
+    self._data = _ShownData(data)
     scene = rw_mujoco.scene(
       _without_ground(mj_model),
       model,
@@ -133,6 +147,10 @@ class RaywarpForeground:
         "aa.spp": samples,
         "environment.background": False,
         "exposure.mode": "manual",
+        # 1 is white. By its own scale all our light is so dim that it casts no shadows.
+        "exposure.ev100": 0.0,
+        # Windows are wide, so their shadows are soft.
+        "shadows.samples": 4,  # for each of the pixel's rays
         # Bounced light inside the simulated scene. The room's own is in its map.
         "gi.enabled": False,
       }
@@ -144,7 +162,11 @@ class RaywarpForeground:
       resolution=(mount.width, mount.height),
       settings=settings,
       # Unless it is told, raywarp keeps furniture where it was first, without an error.
-      per_world=rw.PerWorld(env=["id", "yaw"], pose=_furniture(mj_model)),
+      per_world=rw.PerWorld(
+        env=["id", "yaw"],
+        light=["color", "strength", "radius"],
+        pose=_furniture(mj_model),
+      ),
     )
     shape = (data.nworld, mount.height, mount.width)
     images = self._renderer.outputs
@@ -155,12 +177,47 @@ class RaywarpForeground:
     self._ids = wp.zeros(data.nworld, dtype=wp.int32, device=self._rgba.device)
     self._index = wp.to_torch(self._renderer.per_world["env.id"]).flatten()
     self._yaw = wp.to_torch(self._renderer.per_world["env.yaw"]).flatten()
+    self._set_up_main_light(mj_model.light(MAIN_LIGHT).id, [m for _, m in lights])
+
+  def _set_up_main_light(self, light: int, found: list[MainLight | None]) -> None:
+    def of(name: str) -> torch.Tensor:
+      return wp.to_torch(self._renderer.per_world[f"light.{name}"])[:, light]
+
+    self._light_colour, self._light_radius = of("color"), of("radius")
+    self._light_strength = of("strength")
+    self._light_travels = wp.to_torch(self._data.light_xdir)[:, light]
+    none = MainLight(np.array([0.0, 0.0, 1.0]), np.zeros(3), 0.0)
+    table = [light or none for light in found]
+
+    def column(values: list) -> torch.Tensor:
+      device = self._light_colour.device
+      return torch.tensor(np.array(values), dtype=torch.float32, device=device)
+
+    self._towards = column([light.direction for light in table])
+    self._colours = column([light.colour for light in table])
+    self._radii = column([np.radians(light.angle / 2) for light in table])
+    everyone = torch.arange(len(self._index), device=self._index.device)
+    self.set_environment(
+      everyone, self._index.clone(), self._yaw.clone(), torch.ones_like(self._yaw)
+    )
 
   def set_environment(
-    self, env_ids: torch.Tensor, index: torch.Tensor, yaw: torch.Tensor
+    self,
+    env_ids: torch.Tensor,
+    index: torch.Tensor,
+    yaw: torch.Tensor,
+    strength: torch.Tensor,
   ) -> None:
     self._index[env_ids] = index.to(self._index.dtype)
     self._yaw[env_ids] = yaw.to(self._yaw.dtype)
+    x, y, z = self._towards[index.long()].unbind(1)
+    c, s = torch.cos(yaw), torch.sin(yaw)
+    # raywarp wants the way the light travels, not where it comes from.
+    travels = -torch.stack([c * x - s * y, s * x + c * y, z], 1)
+    self._light_travels[env_ids] = travels.to(torch.float32)
+    self._light_colour[env_ids] = self._colours[index.long()]
+    self._light_radius[env_ids] = self._radii[index.long()]
+    self._light_strength[env_ids] = strength.to(torch.float32)
 
   def draw(self, active: wp.array) -> None:
     device = self._ids.device

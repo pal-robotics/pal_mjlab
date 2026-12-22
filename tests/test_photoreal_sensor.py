@@ -38,13 +38,13 @@ HEAD = (0.1, 0.05, 1.385)
 class NoForeground:
   """Draws nothing, and remembers how it was asked to turn the light."""
 
-  def __init__(self, mj_model, model, data, mount, environments) -> None:
+  def __init__(self, mj_model, model, data, mount, lights) -> None:
     shape = (data.nworld, mount.height, mount.width)
     self.linear = wp.zeros(shape, dtype=wp.vec3, device=DEVICE)
     self.coverage = wp.zeros(shape, dtype=wp.float32, device=DEVICE)
     self.distance = wp.full(shape, wp.inf, dtype=wp.float32, device=DEVICE)
 
-  def set_environment(self, env_ids, index, yaw) -> None:
+  def set_environment(self, env_ids, index, yaw, strength) -> None:
     pass
 
   def draw(self, active) -> None:
