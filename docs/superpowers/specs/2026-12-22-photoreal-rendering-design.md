@@ -11,9 +11,9 @@ robot's camera sees in real rooms, in hundreds of environments at once, on one G
 also runs the physics and the learning.
 
 The policies will probably not learn from scratch: a trained supermimic policy keeps the
-balance and moves the body, and the new policy commands it. Each policy learns one task,
-such as picking up a box or pouring water into a glass, in about 512 environments. That
-leaves more GPU time for each image than thousands of environments would.
+balance and moves the body, and the new policy commands it. Each policy learns one task, the
+first being to pick up a box, in about 512 environments. That leaves more GPU time for each
+image than thousands of environments would.
 
 The two published humanoid results closest to ours both point at visual variety as what
 decides transfer. In DoorMan's simulation-only ablation (arXiv 2512.01061), randomising
@@ -41,6 +41,8 @@ used the same kind of camera as ours, at 108×192.
 - The lower torso camera, the ZED and the wrist cameras. The design takes a list of
   cameras, but only the upper torso D435i is set up and tuned.
 - Depth images as a policy input.
+- Glass and water, for a later pouring task. They bend the room behind them, so the coverage
+  mask will not be enough: rays that leave the glass must look up the room themselves.
 - The task, rewards and training recipe. They get their own design once images are good.
 - Rooms that move or that the robot can touch. The scan is only seen; what the robot
   touches is simulated.
@@ -178,11 +180,6 @@ Materials: the robot gets a small hand-made set (painted shell, anodised metal, 
 black plastic), projected from three sides because its STL meshes have no texture
 coordinates. Tables and objects draw from CC0 material libraries.
 
-Glass and water bend and reflect what is behind them, the scanned room included. The room is
-added after the foreground, so the coverage mask alone is not enough for them: the bent rays
-that leave the glass must look up the room themselves. How water moves is not part of this
-design; it belongs to the pouring task.
-
 ### 4. The camera
 
 Applied on the GPU to the finished linear image, per environment, in the order the real
@@ -257,7 +254,7 @@ Policies must work anywhere; MuJoCo 4.2 only; baked splats + PBR; upper torso D4
 InteriorGS for testing, then an internal dataset; current torso shell; real moving grippers
 with their impedance control; a supermimic policy as the likely whole-body controller, and
 images that transfer before images per second; about 512 environments, one policy per task,
-glass and water among the things it must handle.
+picking up a box first.
 
 ## Decided in this document
 

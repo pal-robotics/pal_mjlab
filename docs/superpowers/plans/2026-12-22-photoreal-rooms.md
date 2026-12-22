@@ -16,7 +16,7 @@ Task 1 decides who shades the foreground. Materials, room lighting and shadows a
 
 | Part 2 | Design section |
 |---|---|
-| Lamp brightness, main light, blurred reflections per spot; robot materials; see-through ones, a glass and the water in it, with the scanned room visible and bent behind them; CC0 textures; the robot's shadow on the scanned floor; grey and chrome ball test | 1 (lighting), 2, 3 |
+| Lamp brightness, main light, blurred reflections per spot; materials of the robot, the table and boxes; CC0 textures; the robot's shadow on the scanned floor; grey and chrome ball test | 1 (lighting), 2, 3 |
 | D435i model: blur, exposure, white balance, noise, tone curve; pose and field-of-view errors | 4 |
 | Randomisation, demo environment, one set of panoramas shared by several cameras, swapping packs when there are more scans than fit, 30-minute endurance test, real-or-simulated classifier | 5, 6, tests |
 
