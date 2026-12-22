@@ -149,6 +149,7 @@ def _camera_model(size: tuple[int, int], fovy: float) -> mujoco.MjModel:
   spec = mujoco.MjSpec()
   spec.stat.extent = 1
   spec.visual.map.znear = 0.01
+  spec.visual.map.zfar = 900  # sees out of the windows, but not the geom below
   # The renderer wants a geom, so there is one where no camera looks.
   spec.worldbody.add_geom(
     type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.001, 0, 0], pos=[0, 0, -1000]

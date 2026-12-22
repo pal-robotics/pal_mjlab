@@ -253,6 +253,23 @@ def test_gaps_in_the_scan_light_like_the_rest_of_the_room(tmp_path) -> None:
 
 
 @needs_gpu
+def test_what_is_far_away_lights_the_room_too(folder, pack) -> None:
+  pool = RoomPool([folder], num_spots=1, device=DEVICE)
+  distance, colour = pool.panoramas.distance.numpy(), pool.panoramas.colour.numpy()
+  distance[0, 0, 120:360, 120:360] = 40.0  # a garden, straight ahead along +x
+  colour[0, 0, 120:360, 120:360] = 0xFFFFFF
+  pool.panoramas.distance.assign(distance)
+  pool.panoramas.colour.assign(colour)
+
+  assert pool.equirect(0)[60:68, 124:132].min() > 0.99
+
+
+def test_no_scene_packs_is_an_error_that_says_so() -> None:
+  with pytest.raises(ValueError, match="no scene packs"):
+    RoomPool([])
+
+
+@needs_gpu
 def test_pool_takes_spots_from_every_pack(folder, pool) -> None:
   shared = RoomPool([folder, folder], num_spots=4, device=DEVICE)
 

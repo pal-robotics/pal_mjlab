@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 _PROBES = len(PROBE_OFFSETS)
 _PerProbe = wp.types.vector(_PROBES, wp.float32)
 _HOLE = 20.0
-"""Distance given to the holes of a scan, metres."""
+"""Distance given to the holes of a scan, metres. What the scan has can be farther."""
 _NOWHERE = 1e9
 wp.set_module_options(
   {"max_unroll": 0}
@@ -40,6 +40,8 @@ class RoomPool:
     self, packs: Sequence[Path], num_spots: int = 128, device: str = "cuda:0"
   ) -> None:
     """Take the first spot of every pack, then the second, until there are `num_spots`."""
+    if not packs:
+      raise ValueError("no scene packs were given: bake_scene makes them from scans")
     loaded = [ScenePack.load(Path(folder)) for folder in packs]
     most = max(len(pack.spot_xy) for pack in loaded)
     chosen = [(p, i) for i in range(most) for p in loaded if i < len(p.spot_xy)]
@@ -139,13 +141,19 @@ def draw_room(
 
 
 @wp.func
-def _distance_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.float32:
+def _scanned_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.float32:
+  """The distance of what the scan has in a direction, 0 in a hole."""
   n = images.distance.shape[2]
   pixel = face_pixel(direction, n)
   column = wp.clamp(wp.int32(wp.round(pixel[1])), 0, n - 1)
   row = wp.clamp(wp.int32(wp.round(pixel[2])), 0, n - 1)
-  distance = wp.float32(images.distance[probe, wp.int32(pixel[0]), row, column])
-  return wp.where(distance > 0.0, distance, _HOLE)
+  return wp.float32(images.distance[probe, wp.int32(pixel[0]), row, column])
+
+
+@wp.func
+def _distance_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.float32:
+  scanned = _scanned_at(images, probe, direction)
+  return wp.where(scanned > 0.0, scanned, _HOLE)
 
 
 @wp.func
@@ -193,8 +201,7 @@ def _is_surface(
   through = wp.int32(0)
   for i in range(_PROBES):
     out = point - images.position[spot * _PROBES + i]
-    seen = _distance_at(images, spot * _PROBES + i, out)
-    if seen < _HOLE and seen > 1.03 * wp.length(out):  # a hole tells nothing
+    if _scanned_at(images, spot * _PROBES + i, out) > 1.03 * wp.length(out):
       through += 1
   return through < 2
 
@@ -454,7 +461,7 @@ def _unroll(images: _Panoramas, probe: wp.int32, light: wp.array2d[wp.vec4]):
       left = wp.pi - (wp.float32(column) + (wp.float32(j) + 0.5) / 4.0) / height * wp.pi
       across = wp.sin(down)
       direction = wp.vec3(across * wp.cos(left), across * wp.sin(left), wp.cos(down))
-      if _distance_at(images, probe, direction) < _HOLE:
+      if _scanned_at(images, probe, direction) > 0.0:
         colour = _colour_at(images, probe, direction)
         total += wp.vec4(colour[0], colour[1], colour[2], 1.0)
   light[row, column] = total / 16.0

@@ -160,3 +160,13 @@ def test_dark_surface_has_a_distance_although_it_is_nearly_transparent() -> None
   assert rgb.max() == 0
   assert distance[0].min() > 1.99 and distance[0].max() < 2.08  # longer to the corners
   assert (distance[1] == 0).all()  # nothing at all on the other side
+
+
+@needs_gpu
+def test_nothing_is_too_far_away_to_be_drawn() -> None:
+  room = make_room(furniture=False)
+  hall = Splats(room.position * 20, room.rotation, room.scale * 20, room.rgba)
+  probes = bake_probes(hall, 20 * _EYE[None])
+  middle = FACE_PIXELS // 2
+
+  assert probes.distance[0, 0, middle, middle] == pytest.approx(70, abs=1)
