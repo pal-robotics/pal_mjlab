@@ -1,0 +1,204 @@
+"""A camera for mjlab scenes that sees the simulation inside scanned rooms."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import mujoco
+import mujoco_warp as mjwarp
+import numpy as np
+import torch
+import warp as wp
+from mjlab.sensor import Sensor, SensorCfg
+
+from pal_mjlab.photoreal.camera_mount import TORSO_D435I, CameraMount
+from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
+from pal_mjlab.photoreal.scene_pack import HEADINGS
+
+if TYPE_CHECKING:
+  from mjlab.entity import Entity
+  from mjlab.envs import ManagerBasedRlEnv
+
+  from pal_mjlab.photoreal.foreground import Foreground
+
+
+@dataclass
+class PhotorealCameraCfg(SensorCfg):
+  mount: CameraMount = TORSO_D435I
+  packs: tuple[str, ...] = ()
+  """Folders of scene packs."""
+  num_spots: int = 128
+  """Most places to hold in GPU memory, 15 MB each."""
+  period: float = 0.04
+  """Seconds between images; 0 draws at every step."""
+  foreground: "Callable[..., Foreground] | None" = None
+  """What draws the simulation. None is `RaywarpForeground`."""
+
+  def build(self) -> "PhotorealCamera":
+    return PhotorealCamera(self)
+
+
+@dataclass
+class PhotorealImages:
+  rgb: torch.Tensor
+  """uint8 sRGB (num_envs, height, width, 3). The next image overwrites it."""
+
+
+class PhotorealCamera(Sensor[PhotorealImages]):
+  """The simulated part of each image is drawn first, then the room around it.
+
+  It needs `randomize_room` among the reset events, to choose where each environment stands.
+  mjlab's own renderer is not involved.
+  """
+
+  def __init__(self, cfg: PhotorealCameraCfg) -> None:
+    super().__init__()
+    self.cfg = cfg
+    self.camera_id = -1
+    self._foreground: Foreground | None = None
+
+  def edit_spec(self, scene_spec: mujoco.MjSpec, entities: "dict[str, Entity]") -> None:
+    del entities
+    self.cfg.mount.add_to(scene_spec)
+
+  def initialize(
+    self,
+    mj_model: mujoco.MjModel,
+    model: mjwarp.Model,
+    data: mjwarp.Data,
+    device: str,
+  ) -> None:
+    mount = self.cfg.mount
+    self._mj_model = mj_model
+    # mjlab hands out wrappers whose arrays are torch tensors.
+    self._model: mjwarp.Model = getattr(model, "struct", model)
+    self._data: mjwarp.Data = getattr(data, "struct", data)
+    self._device = device
+    self.camera_id = mj_model.camera(mount.name).id
+    under_camera = _under_camera(mj_model, self.camera_id)
+    self._under_camera = torch.tensor(under_camera, device=device)
+
+    num_envs = self._data.nworld
+    self.pool = RoomPool(self.cfg.packs, self.cfg.num_spots, device)
+    self.rooms = EnvRooms(num_envs, device)
+    shape = (num_envs, mount.height, mount.width)
+    self._images = wp.zeros(shape, dtype=wp.uint32, device=device)
+    self._active = wp.zeros(num_envs, dtype=wp.int32, device=device)
+    # Seconds since the last image. Environments start, and restart, without one.
+    self._age = torch.full((num_envs,), torch.inf, device=device)
+    self._drawn = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    self._half_step = 0.5 * mj_model.opt.timestep
+    self._started = False
+
+  @property
+  def foreground(self) -> "Foreground":
+    """Built when it is first needed, once the scene is in place."""
+    if self._foreground is None:
+      build = self.cfg.foreground
+      if build is None:
+        from pal_mjlab.photoreal.foreground import RaywarpForeground
+
+        build = RaywarpForeground
+      maps = [self.pool.equirect(spot) for spot in range(self.pool.num_spots)]
+      self._foreground = build(
+        self._mj_model, self._model, self._data, self.cfg.mount, maps
+      )
+      self._light(torch.arange(self._data.nworld, device=self._device))
+    return self._foreground
+
+  def place(
+    self,
+    env_ids: torch.Tensor,
+    spot: torch.Tensor,
+    yaw: torch.Tensor,
+    env_origins: torch.Tensor | None = None,
+  ) -> None:
+    """Stand environments on a spot, their +x along the heading `yaw` of the room.
+
+    `env_origins` (num_envs, 3) may be left out when they are where they were.
+    """
+    wp.to_torch(self.rooms.spot)[env_ids] = spot.to(torch.int32)
+    wp.to_torch(self.rooms.yaw)[env_ids] = yaw.to(torch.float32)
+    if env_origins is not None:
+      wp.to_torch(self.rooms.origin)[env_ids] = (
+        env_origins[env_ids] + self._under_camera
+      )
+    if self._foreground is not None:
+      self._light(env_ids)
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    super().reset(env_ids)
+    self._started = True
+    env_ids = slice(None) if env_ids is None else env_ids
+    self._age[env_ids] = torch.inf
+    self._drawn[env_ids] = False
+
+  def update(self, dt: float) -> None:
+    super().update(dt)
+    # Here and not when the image is read, so that reading it twice draws the same ones.
+    self._age[self._drawn] = 0.0
+    self._drawn[:] = False
+    self._age += dt
+
+  def _compute_data(self) -> PhotorealImages:
+    due = self._age >= self.cfg.period - self._half_step
+    # mjlab reads every observation once before the first reset, only for its shape.
+    if self._started and due.any():
+      if (wp.to_torch(self.rooms.spot)[due] < 0).any():
+        raise RuntimeError(
+          f"camera '{self.cfg.name}' has environments without a room: "
+          "add randomize_room to the reset events"
+        )
+      wp.to_torch(self._active)[:] = due.to(torch.int32)
+      self.foreground.draw(self._active)
+      draw_room(
+        self.pool,
+        self.rooms,
+        self._data.cam_xpos[:, self.camera_id],
+        self._data.cam_xmat[:, self.camera_id],
+        self._model.cam_fovy[:, self.camera_id],
+        self.foreground,
+        self._active,
+        self._images,
+      )
+      self._drawn |= due
+    height, width = self._images.shape[1:]
+    channels = wp.to_torch(self._images).view(torch.uint8)
+    return PhotorealImages(rgb=channels.view(-1, height, width, 4)[..., :3])
+
+  def _light(self, env_ids: torch.Tensor) -> None:
+    """Light the simulation with the room.
+
+    A room's yaw turns the simulation into the room, so the light turns the other way.
+    """
+    assert self._foreground is not None
+    spot = wp.to_torch(self.rooms.spot)[env_ids].clamp(min=0)
+    yaw = wp.to_torch(self.rooms.yaw)[env_ids]
+    self._foreground.set_environment(env_ids, spot, -yaw)
+
+
+def randomize_room(
+  env: "ManagerBasedRlEnv", env_ids: torch.Tensor | None, sensor_name: str
+) -> None:
+  """Reset event: stand each environment somewhere else, facing a free square metre."""
+  camera = env.scene[sensor_name]
+  assert isinstance(camera, PhotorealCamera)
+  if env_ids is None:
+    env_ids = torch.arange(env.num_envs, device=env.device)
+  if len(env_ids) == 0:
+    return
+  clear = camera.pool.clear_headings
+  spot = torch.randint(camera.pool.num_spots, (len(env_ids),), device=env.device)
+  heading = torch.multinomial(clear[spot].float(), 1).flatten()
+  turn = heading + torch.rand(len(env_ids), device=env.device) - 0.5
+  camera.place(env_ids, spot, turn * 2 * np.pi / HEADINGS, env.scene.env_origins)
+
+
+def _under_camera(mj_model: mujoco.MjModel, camera_id: int) -> np.ndarray:
+  """The floor under the camera in the default pose, from the environment's origin."""
+  data = mujoco.MjData(mj_model)
+  if mj_model.nkey > 0:  # mjlab keeps the entities' initial states here
+    mujoco.mj_resetDataKeyframe(mj_model, data, 0)
+  mujoco.mj_forward(mj_model, data)
+  x, y, _ = data.cam_xpos[camera_id]
+  return np.array([x, y, 0.0], np.float32)

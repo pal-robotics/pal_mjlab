@@ -1,0 +1,264 @@
+"""The photoreal camera inside mjlab scenes and environments."""
+
+from pathlib import Path
+
+import mujoco
+import numpy as np
+import pytest
+import torch
+import warp as wp
+
+pytest.importorskip("mujoco_warp", minversion="4.2")
+
+from mjlab.entity import EntityCfg
+from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
+from mjlab.envs.mdp.events import reset_scene_to_default
+from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
+from mjlab.scene import SceneCfg
+from mjlab.sim import MujocoCfg, SimulationCfg
+from mjlab.tasks.manipulation.mdp.observations import camera_rgb
+from mjlab.terrains import TerrainEntityCfg
+from pal_mjlab.photoreal.camera_mount import CameraMount
+from pal_mjlab.photoreal.scene_pack import HEADINGS, find_floor, find_spots, make_pack
+from pal_mjlab.photoreal.sensor import PhotorealCameraCfg, randomize_room
+from photoreal_rooms import make_room
+
+pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
+
+DEVICE = "cuda:0"
+# Looks along +x and 30 degrees down, like the camera on the torso.
+MOUNT = CameraMount(
+  "head_camera", "robot/head", (0, 0, 0), (0.61237, 0.35355, -0.35355, -0.61237), 42.5
+)
+HEAD = (0.1, 0.05, 1.385)
+
+
+class NoForeground:
+  """Draws nothing, and remembers how it was asked to turn the light."""
+
+  def __init__(self, mj_model, model, data, mount, environments) -> None:
+    shape = (data.nworld, mount.height, mount.width)
+    self.linear = wp.zeros(shape, dtype=wp.vec3, device=DEVICE)
+    self.coverage = wp.zeros(shape, dtype=wp.float32, device=DEVICE)
+    self.distance = wp.full(shape, wp.inf, dtype=wp.float32, device=DEVICE)
+
+  def set_environment(self, env_ids, index, yaw) -> None:
+    pass
+
+  def draw(self, active) -> None:
+    pass
+
+
+@pytest.fixture(scope="module")
+def folder(tmp_path_factory) -> Path:
+  path = tmp_path_factory.mktemp("packs") / "room"
+  make_pack(make_room(), "room", "made up", "CC0", spots=4).save(path)
+  return path
+
+
+def _head_spec() -> mujoco.MjSpec:
+  spec = mujoco.MjSpec()
+  head = spec.worldbody.add_body(name="head")
+  head.add_freejoint()
+  head.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.02, 0, 0], mass=1)
+  return spec
+
+
+def _ball_spec() -> mujoco.MjSpec:
+  spec = mujoco.MjSpec()
+  spec.add_material(name="matt", rgba=[1, 1, 1, 1], roughness=1, metallic=0, specular=0)
+  ball = spec.worldbody.add_body(name="ball")
+  ball.add_geom(
+    type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.2, 0, 0], mass=1, material="matt"
+  )
+  return spec
+
+
+def _make_env(
+  folder: Path, num_envs: int, foreground=NoForeground, ball=False, room=True
+):
+  """A head that floats at camera height, 50 Hz control over 200 Hz physics."""
+  entities = {
+    "robot": EntityCfg(
+      spec_fn=_head_spec, init_state=EntityCfg.InitialStateCfg(pos=HEAD)
+    )
+  }
+  if ball:
+    entities["ball"] = EntityCfg(
+      spec_fn=_ball_spec, init_state=EntityCfg.InitialStateCfg(pos=(1.1, 0.05, 0.85))
+    )
+  camera = PhotorealCameraCfg(
+    name="camera", mount=MOUNT, packs=(str(folder),), foreground=foreground
+  )
+  cfg = ManagerBasedRlEnvCfg(
+    scene=SceneCfg(
+      num_envs=num_envs,
+      env_spacing=20.0,
+      terrain=TerrainEntityCfg(terrain_type="plane"),
+      entities=entities,
+      sensors=(camera,),
+    ),
+    observations={
+      "camera": ObservationGroupCfg(
+        terms={
+          "rgb": ObservationTermCfg(func=camera_rgb, params={"sensor_name": "camera"})
+        }
+      )
+    },
+    events={
+      "pose": EventTermCfg(func=reset_scene_to_default, mode="reset"),
+      "room": EventTermCfg(
+        func=randomize_room, mode="reset", params={"sensor_name": "camera"}
+      ),
+    },
+    sim=SimulationCfg(mujoco=MujocoCfg(timestep=0.005, gravity=(0, 0, 0))),
+    decimation=4,
+    episode_length_s=1000.0,
+  )
+  if not room:
+    del cfg.events["room"]
+  return ManagerBasedRlEnv(cfg=cfg, device=DEVICE)
+
+
+def _drift(env: ManagerBasedRlEnv, speed: float = 0.5) -> None:
+  velocity = torch.zeros((env.num_envs, 6), device=DEVICE)
+  velocity[:, 1] = speed
+  env.scene["robot"].write_root_link_velocity_to_sim(velocity)
+
+
+def _step(env: ManagerBasedRlEnv) -> torch.Tensor:
+  env.step(torch.zeros((env.num_envs, 0), device=DEVICE))
+  return env.scene["camera"].data.rgb.clone()
+
+
+def _changed(a: torch.Tensor, b: torch.Tensor) -> list[bool]:
+  return (a != b).flatten(1).any(1).tolist()
+
+
+def test_camera_rgb_reads_it(folder) -> None:
+  env = _make_env(folder, 4)
+  for _ in range(2):
+    image = env.reset()[0]["camera"]
+    assert image.shape == (4, 3, 120, 212)
+    assert 0.05 < image.mean() < 0.95 and (image.flatten(1).std(1) > 0.05).all()
+
+
+def test_forgetting_the_reset_event_is_an_error(folder) -> None:
+  env = _make_env(folder, 1, room=False)
+  with pytest.raises(RuntimeError, match="randomize_room"):
+    env.reset()
+
+
+def test_new_image_every_second_step(folder) -> None:
+  env = _make_env(folder, 2)
+  env.reset()
+  _drift(env)
+  last, changed_at = torch.zeros_like(env.scene["camera"].data.rgb), []
+  for step in range(8):
+    image = env.scene["camera"].data.rgb.clone() if step == 0 else _step(env)
+    if all(_changed(image, last)):
+      changed_at.append(step)
+    last = image
+
+  assert changed_at == [0, 2, 4, 6]
+
+
+def test_reset_changes_only_that_environment(folder) -> None:
+  env = _make_env(folder, 3)
+  env.reset()
+  _drift(env)
+  before = _step(env)  # one step after an image: nobody is due
+  env.reset(env_ids=torch.tensor([1], device=DEVICE))
+  after = env.scene["camera"].data.rgb.clone()
+  assert _changed(before, after) == [False, True, False]
+
+  # The others keep their rhythm, and the one that was reset starts its own.
+  _drift(env)  # the reset stopped it
+  second = _step(env)
+  assert _changed(after, second) == [True, False, True]
+  assert _changed(second, _step(env)) == [False, True, False]
+
+
+def test_reading_twice_shows_the_newest_pose(folder) -> None:
+  # Rewards read before mjlab's last forward(), observations after it.
+  env = _make_env(folder, 2)
+  env.reset()
+  camera, robot = env.scene["camera"], env.scene["robot"]
+  first = camera.data.rgb.clone()
+  env.sim.forward()
+  assert torch.equal(camera.data.rgb, first)
+
+  pose = robot.data.root_link_pose_w.clone()
+  pose[1, 1] += 0.1
+  robot.write_root_link_pose_to_sim(pose)
+  env.sim.forward()
+  assert _changed(first, camera.data.rgb) == [False, True]
+
+
+def test_field_of_view_changed_after_the_first_image(folder) -> None:
+  env = _make_env(folder, 2)
+  env.reset()
+  before = env.scene["camera"].data.rgb.clone()
+  env.sim.expand_model_fields(("cam_fovy",))
+  env.sim.model.cam_fovy[1] = 30.0
+  _step(env)
+
+  assert _changed(before, _step(env)) == [False, True]
+
+
+def test_headings_are_clear(folder) -> None:
+  env = _make_env(folder, 200)
+  camera = env.scene["camera"]
+  spots = []
+  for _ in range(5):
+    randomize_room(env, None, "camera")
+    spot = wp.to_torch(camera.rooms.spot).long()
+    turns = wp.to_torch(camera.rooms.yaw) * HEADINGS / (2 * torch.pi)
+    assert camera.pool.clear_headings[spot, turns.round().long() % HEADINGS].all()
+    spots.append(spot.clone())
+  assert torch.cat(spots).unique().tolist() == [0, 1, 2, 3]
+  assert (turns - turns.round()).abs().max() > 0.3  # not only the 24 headings
+
+
+def test_camera_stands_on_its_spot(folder) -> None:
+  env = _make_env(folder, 3)
+  env.reset()
+  camera = env.scene["camera"]
+  place = env.sim.data.cam_xpos[:, camera.camera_id] - wp.to_torch(camera.rooms.origin)
+
+  assert env.scene.env_origins.abs().max() > 5
+  assert place[:, :2].abs().max() < 1e-3
+  assert place[:, 2].cpu().numpy() == pytest.approx(HEAD[2], abs=1e-3)
+
+
+def test_light_and_room_turn_together(tmp_path) -> None:
+  pytest.importorskip("raywarp")
+  splats = make_room(furniture=False)
+  # Bright on one side of where the camera will stand, dark on the other.
+  spot, _ = find_spots(splats, find_floor(splats), HEAD[2], 1)
+  splats.rgba[:, :3] = np.where(splats.position[:, :1] > spot[0, 0], 0.95, 0.05)
+  make_pack(splats, "half", "made up", "CC0", spots=1).save(tmp_path / "half")
+  env = _make_env(tmp_path / "half", 2, foreground=None, ball=True)
+  env.reset()
+  camera = env.scene["camera"]
+  both = torch.arange(2, device=DEVICE)
+  camera.place(both, 0 * both, torch.tensor([-0.5, 0.5], device=DEVICE) * torch.pi)
+  camera.reset()
+  image = camera.data.rgb.float().mean(-1).cpu().numpy()
+  coverage = camera.foreground.coverage.numpy()
+  column = np.arange(MOUNT.width)
+
+  def brighter_right(i: int, part: np.ndarray) -> float:
+    """How much brighter a part of the image is on the right of the ball's centre."""
+    centre = (coverage[i] * column).sum() / coverage[i].sum()
+    right, left = part & (column > centre + 5), part & (column < centre - 5)
+    return float(image[i][right].mean() - image[i][left].mean())
+
+  for i in range(2):
+    ball, room = coverage[i] > 0.99, coverage[i] == 0
+    assert ball.sum() > 500
+    assert abs(brighter_right(i, room)) > 40
+    assert abs(brighter_right(i, ball)) > 20
+    assert (brighter_right(i, room) > 0) == (brighter_right(i, ball) > 0)
+  assert (brighter_right(0, room) > 0) != (brighter_right(1, room) > 0)
