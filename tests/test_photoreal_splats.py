@@ -2,12 +2,21 @@
 
 from pathlib import Path
 
+import mujoco
 import numpy as np
 import pytest
 
 pytest.importorskip("mujoco_warp", minversion="4.2")
 
-from pal_mjlab.photoreal.splats import Splats, flat_on_floor, load_splats
+from pal_mjlab.photoreal.level_scan import level_scan
+from pal_mjlab.photoreal.splats import (
+  Splats,
+  flat_on_floor,
+  lies_flat,
+  load_splats,
+  save_splats,
+)
+from photoreal_rooms import ROOM_HALF, join, make_room, reflections
 
 _CHUNK = 256
 _SH_C0 = 0.28209479177387814
@@ -186,3 +195,43 @@ def test_flat_on_floor() -> None:
   assert flat_on_floor(floor(upright), 0.0) > 0.95
   assert flat_on_floor(floor(turned), 0.0) < 0.05
   assert flat_on_floor(floor(upright), 3.0) == 0  # no floor there
+
+
+def test_saved_splats_read_back_the_same(tmp_path) -> None:
+  splats = _random_splats(1000)
+  save_splats(tmp_path / "saved.ply", splats)
+  back = load_splats(tmp_path / "saved.ply")
+
+  for name in ("position", "rotation", "scale", "rgba"):
+    ours, theirs = getattr(splats, name), getattr(back, name)
+    np.testing.assert_allclose(theirs, ours, atol=1e-6, rtol=1e-5, err_msg=name)
+
+
+def test_levelling_undoes_a_tilted_scan_in_other_units() -> None:
+  # The reflections under the floor are not level themselves, and must not count.
+  clean = make_room(furniture=False)
+  room = join(clean, reflections(tilt_degrees=2.5))
+  tilt = np.array([0.1, 0.97, 0.15, -0.2])  # nearly upside down
+  tilt /= np.linalg.norm(tilt)
+  matrix, turned = np.zeros(9), np.zeros((len(room.position), 4))
+  mujoco.mju_quat2Mat(matrix, tilt)
+  matrix = matrix.reshape(3, 3)
+  for out, own in zip(turned, room.rotation.astype(np.float64), strict=True):
+    mujoco.mju_mulQuat(out, tilt, own)
+  tilted = Splats(
+    position=(room.position @ matrix.T / 2.5 + [3, -1, 7]).astype(np.float32),
+    rotation=turned.astype(np.float32),
+    scale=room.scale / 2.5,
+    rgba=room.rgba,
+  )
+  # Up is only known to a few degrees, as when it is read off a picture.
+  level = level_scan(tilted, up=matrix @ [0.1, -0.05, 1], metres_per_unit=2.5)
+
+  height = level.position[: len(clean.position), 2]
+  floor = height < 0.5 * ROOM_HALF[2]
+  floor &= lies_flat(level)[: len(height)]
+  assert floor.sum() > 10_000
+  assert np.abs(height[floor]).max() < 0.01  # 7 m wide: level to a tenth of a degree
+  assert flat_on_floor(level, 0.0) > 0.9
+  assert height.max() == pytest.approx(2 * ROOM_HALF[2], abs=0.01)
+  np.testing.assert_allclose(level.scale, room.scale, rtol=1e-5)

@@ -52,6 +52,26 @@ def load_splats(path: Path) -> Splats:
     raise ValueError(f"Cannot read splats from {path}: {error}") from error
 
 
+def save_splats(path: Path, splats: Splats) -> None:
+  """Write a splat PLY as trainers export it, which any splat editor opens."""
+  solid = np.clip(splats.rgba[:, 3], 1e-6, 1 - 1e-6)
+  columns = {
+    **dict(zip("xyz", splats.position.T, strict=True)),
+    **{f"f_dc_{i}": (splats.rgba[:, i] - 0.5) / _SH_C0 for i in range(3)},
+    "opacity": np.log(solid / (1 - solid)),
+    **{f"scale_{i}": np.log(splats.scale[:, i]) for i in range(3)},
+    **{f"rot_{i}": splats.rotation[:, i] for i in range(4)},
+  }
+  table = np.zeros(len(solid), [(name, "<f4") for name in columns])
+  for name, column in columns.items():
+    table[name] = column
+  header = ["ply", "format binary_little_endian 1.0", f"element vertex {len(table)}"]
+  header += [f"property float {name}" for name in columns]
+  Path(path).write_bytes(
+    "\n".join([*header, "end_header\n"]).encode() + table.tobytes()
+  )
+
+
 def flat_on_floor(splats: Splats, floor_z: float) -> float:
   """The fraction of the splats at the floor that lie flat on it.
 
@@ -64,11 +84,22 @@ def flat_on_floor(splats: Splats, floor_z: float) -> float:
 
 def lies_flat(splats: Splats) -> np.ndarray:
   """bool (n,): whether a splat's thinnest axis is within 20 degrees of vertical."""
+  return np.abs(thin_axes(splats)[:, 2]) > np.cos(np.radians(20))
+
+
+def thin_axes(splats: Splats) -> np.ndarray:
+  """float32 (n, 3): the direction in which each splat is thinnest, of either sign."""
   w, x, y, z = splats.rotation.T
-  # How far up each of the splat's own axes points.
-  up = np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], 1)
-  thinnest = splats.scale.argmin(1)
-  return np.abs(up[np.arange(len(up)), thinnest]) > np.cos(np.radians(20))
+  # The splats' own axes, in the coordinates of the scan.
+  axes = np.stack(
+    [
+      np.stack([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)], 1),
+      np.stack([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], 1),
+      np.stack([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)], 1),
+    ],
+    1,
+  )
+  return axes[np.arange(len(axes)), splats.scale.argmin(1)]
 
 
 def _read_ply(content: bytes) -> dict[str, np.ndarray]:
