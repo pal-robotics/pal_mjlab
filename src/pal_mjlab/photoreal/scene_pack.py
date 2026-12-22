@@ -68,7 +68,8 @@ class ScenePack:
       "clear_headings": self.clear_headings.astype(int).tolist(),
       "probe_position": self.probes.position.tolist(),
     }
-    # Images first: a folder with a scene.json is a complete one.
+    # Images first: a folder with a scene.json is a complete one, also while baking again.
+    (folder / "scene.json").unlink(missing_ok=True)
     np.save(folder / "rgb.npy", self.probes.rgb)
     np.save(folder / "distance.npy", self.probes.distance)
     (folder / "scene.json").write_text(json.dumps(about, indent=1))

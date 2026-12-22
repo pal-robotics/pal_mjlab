@@ -160,6 +160,24 @@ def test_pack_survives_the_disk(tmp_path: Path) -> None:
   assert np.allclose(pack.probes.position, expected, atol=1e-5)
 
 
+@needs_gpu
+def test_interrupted_second_bake_leaves_no_pack(tmp_path: Path, monkeypatch) -> None:
+  pack = make_pack(make_room(), "room", "made up", "CC0", spots=1)
+  pack.save(tmp_path)
+  save = np.save
+
+  def stop_at_distances(file: Path, array: np.ndarray) -> None:
+    if file.name == "distance.npy":
+      raise KeyboardInterrupt
+    save(file, array)
+
+  monkeypatch.setattr(np, "save", stop_at_distances)
+  with pytest.raises(KeyboardInterrupt):
+    pack.save(tmp_path)
+  with pytest.raises(FileNotFoundError, match="scene.json"):
+    ScenePack.load(tmp_path)
+
+
 def test_pack_of_another_version_is_refused(tmp_path: Path) -> None:
   (tmp_path / "scene.json").write_text(json.dumps({"format": 0}))
 
