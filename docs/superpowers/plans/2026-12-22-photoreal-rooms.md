@@ -36,14 +36,14 @@ Blending was measured with 6 steps; without blending, 4 and 6 steps give the sam
 
 ## Global Constraints
 
-- Work on `pal_mjlab`, branch `feat/basic_wbc`. Run from the repository root with supermimic's environment: `PY=../supermimic/.venv/bin/python`. Never `uv sync` or change `pal_mjlab`'s own lock (MuJoCo 3.11).
+- Work on `pal_mjlab`, branch `feat/photoreal`. Run from the repository root with supermimic's environment: `PY=../supermimic/.venv/bin/python`. Never `uv sync` or change `pal_mjlab`'s own lock (MuJoCo 3.11).
 - All new code is in `src/pal_mjlab/photoreal/`. Nothing outside that folder imports it, and the registered tasks and their robots do not change.
 - No forks and no patches of mjlab, mujoco_warp or raywarp.
 - Colour is linear in every GPU interface and 8-bit sRGB in files and final images. Distances are metres along the ray. Rooms are z-up, in metres.
 - Images are 212×120, field of view 42.5° vertical. A new image every 0.04 s (25 Hz) at 50 Hz control. Panorama faces are 320 pixels. 128 spots of 4 panoramas on the GPU.
 - Speed on kirby, 1024 environments: 40,000 whole images/s or more; the room adds at most 20% to the foreground's time; at most 6 GB of GPU memory.
 - kirby only through `tsp`, with plain commands. Pushing the branch, and installing or downloading anything, needs Oscar's yes each time.
-- InteriorGS may only be used once Oscar has settled its terms (non-commercial research only, and they bind the employer). No task depends on it.
+- InteriorGS may be used for now, because this project is non-commercial (Oscar, 2026-12-22). Scenes stay easy to swap: his own scans replace it later. The dataset is never redistributed.
 - Two-space indent, `ruff format` and `ruff check` clean. Test modules start with `pytest.importorskip("mujoco_warp", minversion="4.2")`.
 - Test command, referred to as `TEST <file>`: `timeout 58 $PY -m pytest -q -p no:cacheprovider tests/<file>`. Warp's first compile of a kernel can take longer; run it once without the limit.
 - One commit per task, short imperative subject, 1–3 line body, trailer `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
