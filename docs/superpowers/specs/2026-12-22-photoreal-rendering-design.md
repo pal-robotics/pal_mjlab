@@ -1,14 +1,18 @@
 # Photoreal camera images for Kangaroo manipulation: design
 
-Status: approved 2026-12-22. Nothing in here is built yet; the numbers marked
-"measured" come from a throwaway spike.
+Status: approved 2026-12-22, and changed the same day: quality now comes before speed (goals
+3 and 4). The numbers marked "measured" come from a throwaway spike.
 
 ## Why
 
 We want to train manipulation policies from pixels directly in mjlab, and have them work
 **anywhere**, not in one scanned room. That needs training images that look like what the
-robot's camera sees in real rooms, in thousands of environments at once, on one GPU that
+robot's camera sees in real rooms, in hundreds of environments at once, on one GPU that
 also runs the physics and the learning.
+
+The policies will probably not learn from scratch: a trained supermimic policy keeps the
+balance and moves the body, and the new policy commands it. That needs fewer environments,
+and leaves more GPU time for each image.
 
 The two published humanoid results closest to ours both point at visual variety as what
 decides transfer. In DoorMan's simulation-only ablation (arXiv 2512.01061), randomising
@@ -21,10 +25,12 @@ used the same kind of camera as ours, at 108×192.
 2. **One light for everything.** Robot, table and objects are lit by the room they are in,
    with physically based materials, and cast shadows.
 3. **The camera, not a perfect picture.** Images go through a model of the D435i's colour
-   camera: exposure, white balance, blur, noise.
-4. **Fast.** The whole image, camera model included, at 40,000 images/s or more on kirby:
-   a billion training images in about 7 hours. The room itself adds at most 20% to the time
-   of drawing the foreground alone, at 1024 environments. At most 6 GB of GPU memory.
+   camera: exposure, white balance, blur, noise. At least 4 rays per pixel, because the real
+   camera has no jagged edges.
+4. **Images that transfer, then speed.** Where the two conflict, realism wins: shadows,
+   reflections and materials are not cut to reach a number of images per second. Speed is
+   measured on kirby at 256, 512 and 1024 environments after each step, and sets how many
+   environments we train with. At most 6 GB of GPU memory.
 5. **Scenes are data.** Moving from InteriorGS to our internal scans changes a folder, not
    code.
 6. **No forks.** Unmodified mjlab and mujoco_warp 4.2, from `pal_mjlab`.
@@ -41,7 +47,8 @@ used the same kind of camera as ours, at 108×192.
 
 ## What would make this a failure
 
-- Beautiful images that are too slow, so training falls back to a few hundred environments.
+- A compromise: images quick enough for thousands of environments, but not real enough for
+  the policy to work on the robot.
 - A policy that learns our artefacts: a halo around the arm, a foreground that never matches
   its room, a table that is always lit from the same side.
 - A pipeline tied to one dataset, one resolution or one machine.
@@ -60,8 +67,8 @@ used the same kind of camera as ours, at 108×192.
   the model now has the matching recess.
 - InteriorGS allows only non-commercial research and education, forbids redistribution, and
   binds the employer of whoever accepts, who states that they may sign for it (terms 1, 2 and
-  7). Until that is settled nothing depends on it, and no policy meant for the robot is
-  trained on it.
+  7). Oscar allowed it on 2026-12-22 while the project is non-commercial. His own scans
+  replace it later; policies trained on it stay in research.
 
 ## Approaches considered
 
@@ -210,7 +217,7 @@ range in one config, and each can be switched off, so that we can measure what i
 |---|---|---|
 | Is the baked room right? | Against native splats, on real scans, over the supported range | At least 32 dB on background pixels; no ghost edge wider than 2 pixels in the contact sheet |
 | Is the foreground right? | A grey ball and a chrome ball in each scene against a slow, many-ray reference | Mean brightness within 10% |
-| Is it fast? | Frames/s with and without background, laptop and kirby (queued) | Goal 4; the kirby number sets how many environments we train with |
+| Is it fast? | Frames/s with and without background, laptop and kirby (queued) | No pass mark: kirby's numbers at 256, 512 and 1024 environments set how many we train with |
 | Does it look like our camera? | A small classifier on features of a frozen vision model tells real frames from simulated ones | Reported after each step of the work. If a step does not lower it, we find out why before the next |
 | Does it break? | 30 minutes of random resets and scene swaps | No growing memory, no empty or invalid pixels |
 
@@ -224,7 +231,7 @@ Automatic tests use a small splat room generated in code, so they need no downlo
    contact sheet of real scans.
 4. Materials and room lighting.
 5. The camera model and randomisation.
-6. A demo environment: Kangaroo at a table with an object, thousands of rooms, speed measured
+6. A demo environment: Kangaroo at a table with an object, many rooms, speed measured
    on kirby.
 
 Each step ends with images to look at and numbers. The first pixel policy is the next design.
@@ -235,19 +242,20 @@ Each step ends with images to look at and numbers. The first pixel policy is the
   few hundred, colour, from at least five different rooms, with the arms in view, and the
   streaming mode noted. Without them the camera model uses published values and that test
   cannot run. Steps 1 to 4 do not wait for them.
-- **Real scans we may use**, at least three, by the end of step 3: our own rooms, or InteriorGS
-  once its terms are settled with the company. Until then the work runs on generated rooms.
+- **Scans of our own rooms**, three or more, when he is in the office. Until then the work runs
+  on InteriorGS and generated rooms.
 - A yes to installing `raywarp` in a separate throwaway environment, for step 1.
 
 ## Decided by Oscar
 
 Policies must work anywhere; MuJoCo 4.2 only; baked splats + PBR; upper torso D435i first;
 InteriorGS for testing, then an internal dataset; current torso shell; real moving grippers
-with their impedance control.
+with their impedance control; a supermimic policy as the likely whole-body controller, and
+images that transfer before images per second.
 
 ## Decided in this document
 
-Training size 212×120 at 25 Hz; 40,000 images/s on kirby and 6 GB; 320-pixel cube faces, 4
+Training size 212×120 at 25 Hz; at least 4 rays per pixel; 6 GB; 320-pixel cube faces, 4
 probes per spot; the ±30 cm and ±15 cm range; `raywarp` first with a fallback; the pass marks
 above; `pal_mjlab`'s own lock stays where it is; packs are kept out of git.
 

@@ -41,7 +41,7 @@ Blending was measured with 6 steps; without blending, 4 and 6 steps give the sam
 - No forks and no patches of mjlab, mujoco_warp or raywarp.
 - Colour is linear in every GPU interface and 8-bit sRGB in files and final images. Distances are metres along the ray. Rooms are z-up, in metres.
 - Images are 212×120, field of view 42.5° vertical. A new image every 0.04 s (25 Hz) at 50 Hz control. Panorama faces are 320 pixels. 128 spots of 4 panoramas on the GPU.
-- Speed on kirby, 1024 environments: 40,000 whole images/s or more; the room adds at most 20% to the foreground's time; at most 6 GB of GPU memory.
+- Realism before speed (Oscar, 2026-12-22): at least 4 rays per pixel. Speed on kirby is measured at 256, 512 and 1024 environments and reported, not a pass mark; at most 6 GB of GPU memory.
 - kirby only through `tsp`, with plain commands. Pushing the branch, and installing or downloading anything, needs Oscar's yes each time.
 - InteriorGS may be used for now, because this project is non-commercial (Oscar, 2026-12-22). Scenes stay easy to swap: his own scans replace it later. The dataset is never redistributed.
 - Two-space indent, `ruff format` and `ruff check` clean. Test modules start with `pytest.importorskip("mujoco_warp", minversion="4.2")`.
@@ -161,7 +161,7 @@ def test_inactive_environments_keep_their_image():  # active = [1, 0]
 
 - [ ] **Step 8: Measure on kirby.** Ask Oscar for a yes to push the branch and install raywarp there, then queue the bench once with `tsp`.
 
-- [ ] **Step 9: Decide, with Oscar.** raywarp is in if all seven tests pass unmodified **and** kirby gives at least **50,000 foreground images/s** at 1024 environments in at most **4 GB**. That is what goal 4 leaves: 25 µs per image, less 20% for the room and 5% for the camera model; 6 GB less 1.9 GB of panoramas. If in, ask Oscar to let supermimic declare `raywarp==0.4.0` as an optional `photoreal` extra: its lock already has MuJoCo 4.2, while an extra in `pal_mjlab` would drag that lock off MuJoCo 3.11. If out, stop: the task for our own shading kernel, behind the same `Foreground`, is written before continuing. Show Oscar the images either way.
+- [ ] **Step 9: Decide, with Oscar.** raywarp is in if all the tests pass with raywarp unmodified, it stays within **4 GB** (6 GB less 1.9 GB of panoramas), and it can give what part 2 needs for realism: shadows, blurred reflections, 4 or more rays per pixel. Its speed on kirby sets the number of environments, not the choice. If in, ask Oscar to let supermimic declare `raywarp==0.4.0` as an optional `photoreal` extra: its lock already has MuJoCo 4.2, while an extra in `pal_mjlab` would drag that lock off MuJoCo 3.11. If out, stop: the task for our own shading kernel, behind the same `Foreground`, is written before continuing. Show Oscar the images either way.
 
 - [ ] **Step 10: Commit** "Draw Kangaroo at a table with physically based light".
 
@@ -476,9 +476,9 @@ def test_light_and_room_turn_together():           # raywarp; matt ball, yaw 0 a
 
 **Files:** Modify the spec (measured tables), `src/pal_mjlab/photoreal/bake.py` only if a mark is missed.
 
-- [ ] **Step 1: Get at least three scans Oscar has cleared**: our own rooms exported as standard splat PLY, or InteriorGS if its terms are settled. Record source and licence in each pack.
+- [ ] **Step 1: Get at least three scans Oscar has cleared**: InteriorGS for now, our own rooms exported as standard splat PLY once Oscar has scanned them. Record source and licence in each pack.
 - [ ] **Step 2: Bake them and run `report.py` on each.** `flat_on_floor` must be above 0.5. Pass: at least 32 dB, and no ghost edge wider than 2 pixels in the sheet.
 - [ ] **Step 3: If it falls short**, first clean the panoramas' edges in `bake_probes`: a pixel whose nine samples differ in distance by more than 5% takes colour and distance from the farther group only. Then try probes farther apart (±0.2 m, ±0.1 m). Not more probes or more pixels: neither helped while planning. Report each attempt's numbers.
-- [ ] **Step 4: Measure on kirby** with one `tsp` job of `bench.py` at 1024 environments (after Oscar's yes to push). Pass: the room adds at most 20%; total at least 42,000 images/s, which leaves 5% for the camera model; at most 6 GB.
+- [ ] **Step 4: Measure on kirby** with one `tsp` job of `bench.py` at 1024 environments (after Oscar's yes to push). Report whole images/s, and what the room adds, also at 256 and 512 environments. Pass: at most 6 GB.
 - [ ] **Step 5: Put the numbers in the spec**, replacing the synthetic ones, and send Oscar the contact sheets and a grid of 16 environments.
 - [ ] **Step 6: Commit** "Measure the baked rooms on real scans".
