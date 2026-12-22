@@ -220,6 +220,24 @@ def test_field_of_view_changed_after_the_first_image(folder) -> None:
   assert _changed(before, _step(env)) == [False, True]
 
 
+def test_robot_and_room_zoom_together(folder) -> None:
+  # raywarp keeps its own cameras: they have to follow mjlab's new arrays as well.
+  pytest.importorskip("raywarp")
+  env = _make_env(folder, 2, foreground=None, ball=True)
+  env.reset()
+  coverage = env.scene["camera"].foreground.coverage
+  before = coverage.numpy().sum((1, 2))
+  env.sim.expand_model_fields(("cam_fovy",))
+  env.sim.model.cam_fovy[1] = 30.0
+  _step(env)
+  _step(env)
+  after = coverage.numpy().sum((1, 2))
+  zoom = (np.tan(np.radians(MOUNT.fovy / 2)) / np.tan(np.radians(15))) ** 2
+
+  assert after[0] == pytest.approx(before[0], rel=0.01)
+  assert after[1] == pytest.approx(before[1] * zoom, rel=0.05)
+
+
 @pytest.mark.parametrize("turned", [False, True])
 def test_camera_stands_on_its_spot_and_looks_where_it_is_clear(folder, turned) -> None:
   env = _make_env(folder, 100, turned=turned)
