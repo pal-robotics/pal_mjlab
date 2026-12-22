@@ -12,9 +12,12 @@ import torch
 import warp as wp
 from mjlab.sensor import Sensor, SensorCfg
 
+from pal_mjlab.photoreal.camera_model import CameraModel
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I, CameraMount
+from pal_mjlab.photoreal.light import PEAK
 from pal_mjlab.photoreal.materials import add_library
-from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room, pack_srgb
+from pal_mjlab.photoreal.motion import PixelMotion
+from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
 from pal_mjlab.photoreal.scene_pack import HEADINGS
 from pal_mjlab.photoreal.shadows import SceneShadows
 
@@ -36,6 +39,8 @@ class PhotorealCameraCfg(SensorCfg):
   """A folder of textures that tables and objects can wear, as `add_library` reads it."""
   period: float = 0.04
   """Seconds between images; 0 draws at every step."""
+  seed: int = 0
+  """Of the camera's noise."""
   foreground: "Callable[..., Foreground] | None" = None
   """What draws the simulation. None is `RaywarpForeground`."""
 
@@ -98,7 +103,11 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self._linear = wp.zeros(shape, dtype=wp.vec3h, device=device)
     self._images = wp.zeros(shape, dtype=wp.uint32, device=device)
     size = (mount.height, mount.width)
-    self._shadows = SceneShadows(mj_model, self._model, self._data, *size)
+    self.model = CameraModel(num_envs, device, self.cfg.seed)
+    self.room_distance: wp.array | None = None
+    scene = (mj_model, self._model, self._data)
+    self._shadows = SceneShadows(*scene, *size)
+    self._motion = PixelMotion(*scene, self.camera_id, *size)
     self._active = wp.zeros(num_envs, dtype=wp.int32, device=device)
     # Seconds since the last image. Environments start, and restart, without one.
     self._age = torch.full((num_envs,), torch.inf, device=device)
@@ -124,6 +133,11 @@ class PhotorealCamera(Sensor[PhotorealImages]):
       )
       self._light(torch.arange(self._data.nworld, device=self._device))
     return self._foreground
+
+  @property
+  def velocity(self) -> wp.array:
+    """How fast each pixel moves, vec2h pixels per second, if any exposure takes time."""
+    return self._motion.velocity
 
   def place(
     self,
@@ -176,7 +190,7 @@ class PhotorealCamera(Sensor[PhotorealImages]):
       self._place_now(torch.nonzero(due & self._to_place).flatten())
       wp.to_torch(self._active)[:] = due.to(torch.int32)
       self.foreground.draw(self._active)
-      draw_room(
+      cameras, self.room_distance = draw_room(
         self.pool,
         self.rooms,
         self._data.cam_xpos[:, self.camera_id],
@@ -186,8 +200,13 @@ class PhotorealCamera(Sensor[PhotorealImages]):
         self._active,
         self._linear,
         shadows=self._shadows,
+        peak=PEAK,
       )
-      pack_srgb(self._linear, self._active, self._images)
+      moves = None
+      if (self.model.exposure_time > 0).any():
+        seen = (cameras, self.foreground, self.room_distance, self._active)
+        moves = self._motion.measure(*seen)
+      self.model.expose(self._linear, moves, self._age, self._active, self._images)
       self._drawn |= due
     height, width = self._images.shape[1:]
     channels = wp.to_torch(self._images).view(torch.uint8)

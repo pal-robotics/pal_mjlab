@@ -27,6 +27,7 @@ from pal_mjlab.photoreal.scene_pack import HEADINGS, find_floor, find_spots, mak
 from pal_mjlab.photoreal.sensor import PhotorealCameraCfg, randomize_room
 from photoreal_rooms import make_room
 from PIL import Image
+from scipy.spatial.transform import Rotation
 
 pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
 
@@ -341,3 +342,72 @@ def test_look_draws_a_grid_of_environments(folder) -> None:
   assert np.abs(left[:40] - right[:40]).mean() > 2  # another part of the room
   # At the bottom both see their own table, in slightly different light.
   assert np.abs(left[-15:, 60:150] - right[-15:, 60:150]).max() < 60
+
+
+def _pixels_after(env, points: np.ndarray, dt: float) -> np.ndarray:
+  """Where points of the world, (h, w, 3), are in the image after the head moved on."""
+  data, model = env.sim.data, env.sim.mj_model
+  k = env.scene["camera"].camera_id
+  velocity = env.scene["robot"].data.root_link_vel_w[0].double().cpu().numpy()
+  head = env.scene["robot"].data.root_link_pos_w[0].double().cpu().numpy()
+  eye = data.cam_xpos[0, k].double().cpu().numpy()
+  axes = data.cam_xmat[0, k].double().cpu().numpy()
+  turn = Rotation.from_rotvec(velocity[3:] * dt).as_matrix()
+  eye = head + velocity[:3] * dt + turn @ (eye - head)
+  seen = (points - eye) @ (turn @ axes)
+  focal = 0.5 * MOUNT.height / np.tan(0.5 * np.radians(model.cam_fovy[k]))
+  return focal * np.stack([seen[..., 0], -seen[..., 1]], -1) / -seen[..., 2:]
+
+
+def test_pixels_move_as_the_head_and_the_ball_do(folder) -> None:
+  pytest.importorskip("raywarp")
+  env = _make_env(folder, 1, foreground=None, ball=True)
+  env.reset()
+  camera = env.scene["camera"]
+  camera.model.exposure_time[:] = 0.01
+  _step(env)
+  assert np.abs(camera.velocity.numpy()).max() < 1e-3  # nothing moves yet
+
+  moving = torch.tensor([[0.3, -0.2, 0.1, 0.2, -0.3, 0.5]], device=DEVICE)
+  env.scene["robot"].write_root_link_velocity_to_sim(moving)
+  env.sim.forward()
+  for _ in range(2):
+    _step(env)
+  drawn, k = camera.foreground, camera.camera_id
+  ball = drawn.coverage.numpy()[0] == 1
+  room = drawn.coverage.numpy()[0] == 0
+  distance = np.where(ball, drawn.distance.numpy()[0], camera.room_distance.numpy()[0])
+  y, x = np.mgrid[: MOUNT.height, : MOUNT.width] + 0.5
+  pixel = np.tan(0.5 * np.radians(MOUNT.fovy)) / (0.5 * MOUNT.height)
+  rays = np.stack(
+    [x - 0.5 * MOUNT.width, 0.5 * MOUNT.height - y, 0 * x - 1 / pixel], -1
+  )
+  rays /= np.linalg.norm(rays, axis=-1, keepdims=True)
+  axes = env.sim.data.cam_xmat[0, k].double().cpu().numpy()
+  eye = env.sim.data.cam_xpos[0, k].double().cpu().numpy()
+  points = eye + distance[..., None] * (rays @ axes.T)
+  dt = 1e-4
+  expected = (_pixels_after(env, points, dt) - _pixels_after(env, points, 0)) / dt
+  velocity = camera.velocity.numpy()[0]
+
+  assert ball.sum() > 200 and room.sum() > 5000 and np.abs(expected[ball]).max() > 20
+  for part in (ball, room):
+    error = np.abs(velocity - expected)[part]
+    assert error.max() < 0.02 * np.abs(expected[part]).max()
+
+
+def test_moving_blurs_the_image(folder) -> None:
+  env = _make_env(folder, 2)
+  env.reset()
+  camera = env.scene["camera"]
+  camera.place(*(torch.tensor(v, device=DEVICE) for v in ([0, 1], [0, 0], [0.0, 0.0])))
+  camera.model.exposure_time[1] = 0.033
+  turning = torch.tensor([[0, 0, 0, 0, 0, 1.0]], device=DEVICE).repeat(2, 1)
+  env.scene["robot"].write_root_link_velocity_to_sim(turning)
+  env.sim.forward()
+  _step(env)  # the camera films every second step
+  sharp, smeared = _step(env).float()
+  edges = [(image[:, 1:] - image[:, :-1]).abs().mean() for image in (sharp, smeared)]
+
+  assert edges[1] < 0.8 * edges[0]
+  assert smeared.mean().item() == pytest.approx(sharp.mean().item(), rel=0.03)

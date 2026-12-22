@@ -51,6 +51,7 @@ class Panoramas:
   position: wp.array[wp.vec3]
   nearest: wp.array[wp.float32]  # the smallest distance in each panorama
   to_linear: wp.array[wp.float32]
+  white: wp.array[wp.float32]  # of each spot: the brightest that its scan could store
 
 
 @wp.struct
@@ -106,9 +107,10 @@ class RoomPool:
     images.nearest = wp.array(nearest, dtype=wp.float32, device=device)
     levels = srgb_to_linear(np.arange(256) / 255).astype(np.float32)
     images.to_linear = wp.array(levels, device=device)
-    self.panoramas = images
     whites = {id(pack): _white(pack) for pack in loaded}
     self._whites = [whites[id(pack)] for pack, _ in chosen]
+    images.white = wp.array(self._whites, dtype=wp.float32, device=device)
+    self.panoramas = images
 
   @cached_property
   def lights(self) -> list[tuple[np.ndarray, MainLight | None]]:
@@ -226,7 +228,8 @@ def draw_room(
   out: wp.array,
   samples: int = 2,
   shadows: "SceneShadows | None" = None,
-) -> None:
+  peak: float = 1.0,
+) -> tuple["Cameras", wp.array]:
   """Finish the images: the foreground, and the room wherever it leaves some of a pixel.
 
   Args:
@@ -237,6 +240,11 @@ def draw_room(
     out: vec3h (num_envs, height, width), linear light, 1 is white.
     samples: rays per pixel, along each side.
     shadows: what the simulation shades. Without it nothing is.
+    peak: how much brighter lamps and windows are than the scan could store.
+
+  Returns:
+    The cameras, and float32 (num_envs, height, width), how far the room is at the centre of
+    every pixel that shows it.
   """
   cameras = Cameras()
   cameras.spot_points = pool.spot_points
@@ -246,14 +254,15 @@ def draw_room(
   coverage, device = foreground.coverage, out.device
   ends = wp.empty(out.shape, dtype=wp.float32, device=device)
   wp.launch(_find_ends, out.shape, [*shown, coverage, active], [ends], device=device)
-  seen = [foreground.linear, coverage, active, ends, samples]
+  seen = [foreground.linear, coverage, active, ends, samples, peak]
   if shadows is None:
     wp.launch(_draw_room, out.shape, [*shown, *seen], [out], device=device)
-    return
+    return cameras, ends
   shade = shadows.cast(pool, cameras, foreground, ends, active)
   shaded = [shade, pool.light_table, foreground.distance, foreground.indirect]
   inputs = [*shown, *seen, *shaded]
   wp.launch(_draw_shaded_room, out.shape, inputs, [out], device=device)
+  return cameras, ends
 
 
 def pack_srgb(linear: wp.array, active: wp.array, out: wp.array) -> None:
@@ -560,10 +569,15 @@ def _look(
 
 
 @wp.func
-def _srgb8(light: wp.float32) -> wp.uint32:
+def srgb(light: wp.float32) -> wp.float32:
+  """Linear light as sRGB, from 0 to 1."""
   x = wp.clamp(light, 0.0, 1.0)
-  curved = wp.where(x <= 0.0031308, 12.92 * x, 1.055 * wp.pow(x, 1.0 / 2.4) - 0.055)
-  return wp.uint32(255.0 * curved + 0.5)
+  return wp.where(x <= 0.0031308, 12.92 * x, 1.055 * wp.pow(x, 1.0 / 2.4) - 0.055)
+
+
+@wp.func
+def _srgb8(light: wp.float32) -> wp.uint32:
+  return wp.uint32(255.0 * srgb(light) + 0.5)
 
 
 @wp.struct
@@ -637,6 +651,7 @@ def _room_light(
   cameras: Cameras,
   ends: wp.array3d[wp.float32],
   samples: wp.int32,
+  peak: wp.float32,
   i: wp.int32,
   row: wp.int32,
   column: wp.int32,
@@ -655,7 +670,10 @@ def _room_light(
     x = wp.float32(column) + (wp.float32(k % samples) + 0.5) / wp.float32(samples)
     y = wp.float32(row) + (wp.float32(k // samples) + 0.5) / wp.float32(samples)
     direction = ray_in_room(cameras, i, x, y, width, height)
-    room += _look(images, cameras.spot[i], camera, direction, guesses)
+    light = _look(images, cameras.spot[i], camera, direction, guesses)
+    if peak > 1.0 and direction[2] > LOWEST_LIGHT:
+      light = highlight(light, images.white[cameras.spot[i]], peak)
+    room += light
   return room / wp.float32(samples * samples)
 
 
@@ -668,6 +686,7 @@ def _draw_room(
   active: wp.array[wp.int32],
   ends: wp.array3d[wp.float32],
   samples: wp.int32,
+  peak: wp.float32,
   out: wp.array3d[wp.vec3h],
 ):
   i, row, column = wp.tid()
@@ -676,7 +695,7 @@ def _draw_room(
   light = wp.vec3(linear[i, row, column])
   covered = coverage[i, row, column]
   if covered < 1.0 and cameras.spot[i] >= 0:
-    room = _room_light(images, cameras, ends, samples, i, row, column)
+    room = _room_light(images, cameras, ends, samples, peak, i, row, column)
     light += (1.0 - covered) * room
   out[i, row, column] = wp.vec3h(light)
 
@@ -733,6 +752,7 @@ def _draw_shaded_room(
   active: wp.array[wp.int32],
   ends: wp.array3d[wp.float32],
   samples: wp.int32,
+  peak: wp.float32,
   shade: wp.array3d[wp.uint32],
   lights: RoomLights,
   distance: wp.array3d[wp.float32],
@@ -750,7 +770,7 @@ def _draw_shaded_room(
     lost = (1.0 - arrives) * covered * wp.vec3(indirect[i, row, column])
     light = wp.max(light - lost, arrives * light)
   if covered < 1.0 and spot >= 0:
-    room = _room_light(images, cameras, ends, samples, i, row, column)
+    room = _room_light(images, cameras, ends, samples, peak, i, row, column)
     found = _shade_at(shade, ends, 2, i, row, column)
     rest, main = lights.rest[spot], lights.main[spot]
     for k in range(3):
