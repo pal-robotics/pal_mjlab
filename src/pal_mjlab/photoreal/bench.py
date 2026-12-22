@@ -15,6 +15,7 @@ from mjlab.sim.sim import Simulation
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
 from pal_mjlab.photoreal.demo_scene import manipulation_scene_cfg, write_default_state
 from pal_mjlab.photoreal.foreground import RaywarpForeground
+from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
 
 _POSES = 16
 
@@ -22,8 +23,10 @@ _POSES = 16
 @dataclass
 class BenchCfg:
   num_envs: int = 1024
+  packs: tuple[str, ...] = ()
+  """Folders of scene packs. Without any, only the foreground is drawn, in made-up light."""
   environments: int = 128
-  """How many different lights, one per place in a room."""
+  """How many places in rooms to hold, each with its own light."""
   samples: int = 2
   """Rays per pixel, along each side."""
   seconds: float = 5.0
@@ -58,21 +61,26 @@ def bench(cfg: BenchCfg) -> dict:
   write_default_state(scene, sim)
   before = _gpu_mib(device)
 
+  pool = RoomPool(cfg.packs, cfg.environments, device) if cfg.packs else None
+  if pool is None:
+    maps = _environments(cfg.environments)
+  else:
+    maps = [pool.equirect(spot) for spot in range(pool.num_spots)]
   foreground = RaywarpForeground(
-    sim.mj_model,
-    sim.wp_model,
-    sim.wp_data,
-    TORSO_D435I,
-    _environments(cfg.environments),
-    cfg.samples,
+    sim.mj_model, sim.wp_model, sim.wp_data, TORSO_D435I, maps, cfg.samples
   )
   everyone = torch.arange(num_envs, device=device)
-  foreground.set_environment(
-    everyone,
-    everyone % cfg.environments,
-    torch.rand(num_envs, device=device) * 2 * torch.pi,
-  )
+  yaw = torch.rand(num_envs, device=device) * 2 * torch.pi
+  foreground.set_environment(everyone, everyone % len(maps), -yaw)
   active = wp.ones(num_envs, dtype=wp.int32, device=device)
+
+  camera = sim.mj_model.camera(TORSO_D435I.name).id
+  shape = (num_envs, TORSO_D435I.height, TORSO_D435I.width)
+  images = wp.zeros(shape, dtype=wp.uint32, device=device)
+  rooms = EnvRooms(num_envs, device)
+  wp.to_torch(rooms.spot)[:] = (everyone % len(maps)).int()
+  wp.to_torch(rooms.yaw)[:] = yaw
+  wp.to_torch(rooms.origin)[:] = scene.env_origins
 
   # Poses to cycle through, so that every frame has to follow a robot that moved.
   robot = scene["robot"]
@@ -80,9 +88,12 @@ def bench(cfg: BenchCfg) -> dict:
   poses = start.repeat(_POSES, 1, 1)
   poses[..., :2] += 0.6 * torch.rand_like(poses[..., :2]) - 0.3
 
-  def frames(seconds: float) -> tuple[int, float]:
-    """Images drawn, and the time spent drawing them, moving the robot left out."""
-    count, spent, end = 0, 0.0, time.perf_counter() + seconds
+  def frames(seconds: float) -> tuple[int, float, float]:
+    """Images drawn, and the time spent on the foreground and on the room.
+
+    Moving the robot is left out.
+    """
+    count, simulated, behind, end = 0, 0.0, 0.0, time.perf_counter() + seconds
     while time.perf_counter() < end:
       robot.write_root_link_pose_to_sim(poses[count % _POSES])
       sim.forward()
@@ -90,18 +101,33 @@ def bench(cfg: BenchCfg) -> dict:
       began = time.perf_counter()
       foreground.draw(active)
       wp.synchronize_device(device)
-      spent += time.perf_counter() - began
+      simulated += time.perf_counter() - began
+      if pool is not None:
+        began = time.perf_counter()
+        draw_room(
+          pool,
+          rooms,
+          sim.wp_data.cam_xpos[:, camera],
+          sim.wp_data.cam_xmat[:, camera],
+          sim.wp_model.cam_fovy[:, camera],
+          foreground,
+          active,
+          images,
+        )
+        wp.synchronize_device(device)
+        behind += time.perf_counter() - began
       count += 1
-    return count * num_envs, spent
+    return count * num_envs, simulated, behind
 
   frames(2.0)
-  images, spent = frames(cfg.seconds)
+  drawn, simulated, behind = frames(cfg.seconds)
   return {
     "num_envs": num_envs,
     "samples": cfg.samples**2,
-    "foreground_images_per_s": round(images / spent),
-    "room_images_per_s": None,
-    "total_images_per_s": None,
+    "places": len(maps),
+    "foreground_images_per_s": round(drawn / simulated),
+    "room_images_per_s": round(drawn / behind) if pool else None,
+    "total_images_per_s": round(drawn / (simulated + behind)) if pool else None,
     "gpu_mib": _gpu_mib(device) - before,
   }
 
