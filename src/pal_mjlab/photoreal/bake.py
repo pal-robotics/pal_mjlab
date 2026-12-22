@@ -16,6 +16,8 @@ from pal_mjlab.photoreal.cubemap import (
 from pal_mjlab.photoreal.splats import Splats
 
 _VIEWS_AT_ONCE = 12
+_FAINT = 0.03
+"""Opacity that is enough for a distance where nothing on the ray is more solid."""
 _SRGB_TO_LINEAR = srgb_to_linear(np.arange(256) / 255).astype(np.float32)
 
 
@@ -73,17 +75,24 @@ def draw_splats(
   mj_model = _camera_model(size, fovy)
   model = mjwarp.put_model(mj_model)
   data = mjwarp.make_data(mj_model, nworld=_VIEWS_AT_ONCE)
-  context = mjwarp.create_render_context(
-    mj_model,
-    nworld=_VIEWS_AT_ONCE,
-    cam_res=size,
-    render_rgb=True,
-    render_depth=True,
-    splat_position=splats.position,
-    splat_rotation=splats.rotation,
-    splat_scale=splats.scale,
-    splat_rgba=splats.rgba,
-  )
+
+  def context(**settings) -> mjwarp.RenderContext:
+    return mjwarp.create_render_context(
+      mj_model,
+      nworld=_VIEWS_AT_ONCE,
+      cam_res=size,
+      render_depth=True,
+      splat_position=splats.position,
+      splat_rotation=splats.rotation,
+      splat_scale=splats.scale,
+      splat_rgba=splats.rgba,
+      **settings,
+    )
+
+  solid = context(render_rgb=True)
+  # Trainers learn black surfaces as splats that are hardly there. They look right, but
+  # only this one sees where they are.
+  faint = context(render_rgb=False, splat_depth_transmittance_threshold=1 - _FAINT)
   along_ray = _ray_lengths(size, fovy)
 
   images = []
@@ -99,12 +108,16 @@ def draw_splats(
     mjwarp.kinematics(model, data)
     mjwarp.com_pos(model, data)
     mjwarp.camlight(model, data)
-    mjwarp.refit_bvh(model, data, context)
-    mjwarp.render(model, data, context)
+    for each in (solid, faint):
+      mjwarp.refit_bvh(model, data, each)
+      mjwarp.render(model, data, each)
 
     shape = (_VIEWS_AT_ONCE, size[1], size[0])
-    packed = context.rgb_data.numpy().reshape(shape)[: len(views)]
-    depth = context.depth_data.numpy().reshape(shape)[: len(views)]
+    packed = solid.rgb_data.numpy().reshape(shape)[: len(views)]
+    depth, behind = (
+      each.depth_data.numpy().reshape(shape)[: len(views)] for each in (solid, faint)
+    )
+    depth = np.where(depth > 0, depth, behind)
     rgb = np.stack([packed >> 16, packed >> 8, packed], -1).astype(np.uint8)
     images.append(shrink(rgb, np.maximum(depth, 0) * along_ray, samples))
   rgb, distance = zip(*images, strict=True)

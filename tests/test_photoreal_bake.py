@@ -6,7 +6,7 @@ import warp as wp
 
 pytest.importorskip("mujoco_warp", minversion="4.2")
 
-from pal_mjlab.photoreal.bake import bake_probes, shrink
+from pal_mjlab.photoreal.bake import bake_probes, draw_splats, shrink
 from pal_mjlab.photoreal.cubemap import (
   FACE_AXES,
   FACE_PIXELS,
@@ -15,6 +15,7 @@ from pal_mjlab.photoreal.cubemap import (
   linear_to_srgb,
   srgb_to_linear,
 )
+from pal_mjlab.photoreal.splats import Splats
 from photoreal_rooms import ROOM_CENTRE, ROOM_HALF, keep, make_room
 
 needs_gpu = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
@@ -141,3 +142,21 @@ def test_holes_are_marked() -> None:
 
   assert (distance[4, 60:-60, 60:-60] == 0).mean() > 0.95  # up
   assert (distance[5] > 0).all()  # down
+
+
+@needs_gpu
+def test_dark_surface_has_a_distance_although_it_is_nearly_transparent() -> None:
+  # Trainers learn black, a screen that is off, as splats that are hardly there.
+  y, z = np.meshgrid(np.arange(-1, 1.01, 0.1), np.arange(-1, 1.01, 0.1))
+  screen = Splats(
+    position=np.stack([0 * y + 2, y, z], -1).reshape(-1, 3).astype("f4"),
+    rotation=np.tile(np.float32([1, 0, 0, 0]), (y.size, 1)),
+    scale=np.tile(np.float32([0.002, 0.05, 0.05]), (y.size, 1)),
+    rgba=np.tile(np.float32([0, 0, 0, 0.1]), (y.size, 1)),
+  )
+  eye = np.zeros((2, 3), np.float32)
+  rgb, distance = draw_splats(screen, eye, FACE_AXES[:2], 20.0, 32, 32)
+
+  assert rgb.max() == 0
+  assert distance[0].min() > 1.99 and distance[0].max() < 2.08  # longer to the corners
+  assert (distance[1] == 0).all()  # nothing at all on the other side
