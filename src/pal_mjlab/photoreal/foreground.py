@@ -1,5 +1,6 @@
 """The simulated part of an image: robot, table and objects, lit by the room they are in."""
 
+import copy
 from typing import Protocol
 
 import mujoco
@@ -11,6 +12,8 @@ import torch
 import warp as wp
 
 from pal_mjlab.photoreal.camera_mount import CameraMount
+
+_HIDDEN_GROUP = 5
 
 
 class Foreground(Protocol):
@@ -72,6 +75,20 @@ class _DataWithMatrices:
     )
 
 
+def _without_ground(mj_model: mujoco.MjModel) -> mujoco.MjModel:
+  """The model with mjlab's terrain in a group that is not drawn: the room has a floor."""
+  terrain = mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_BODY, "terrain")
+  shown = copy.copy(mj_model)
+  shown.geom_group[shown.geom_bodyid == terrain] = _HIDDEN_GROUP
+  return shown
+
+
+def _furniture(mj_model: mujoco.MjModel) -> list[int]:
+  """Geoms on mocap bodies, where mjlab puts whatever has no joints."""
+  root = mj_model.body_rootid[mj_model.geom_bodyid]
+  return np.flatnonzero(mj_model.body_mocapid[root] >= 0).tolist()
+
+
 class RaywarpForeground:
   """A `Foreground` drawn by raywarp.
 
@@ -98,7 +115,7 @@ class RaywarpForeground:
     )
     self._data = _DataWithMatrices(data)
     scene = rw_mujoco.scene(
-      mj_model,
+      _without_ground(mj_model),
       model,
       self._data,
       adapter=rw_mujoco.Options(geom_groups=(0, 1, 2), use_skybox=False),
@@ -126,7 +143,8 @@ class RaywarpForeground:
       cameras=mount.name,
       resolution=(mount.width, mount.height),
       settings=settings,
-      per_world=rw.PerWorld(env=["id", "yaw"]),
+      # Unless it is told, raywarp keeps furniture where it was first, without an error.
+      per_world=rw.PerWorld(env=["id", "yaw"], pose=_furniture(mj_model)),
     )
     shape = (data.nworld, mount.height, mount.width)
     images = self._renderer.outputs

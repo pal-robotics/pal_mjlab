@@ -231,3 +231,52 @@ def test_inactive_environments_keep_their_image(robot_scene) -> None:
   for old, new in zip(before, _images(foreground), strict=True):
     assert (new[1] == old[1]).all()
     assert (new[0] != old[0]).any()
+
+
+@needs_gpu
+def test_furniture_can_move_differently_in_every_environment() -> None:
+  # mjlab puts entities without joints, such as a table, on mocap bodies.
+  spec = mujoco.MjSpec()
+  table = spec.worldbody.add_body(name="table", mocap=True)
+  table.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.2, 0.2, 0.2])
+  mount = CameraMount("top", "world", (0, 0, 3), (1, 0, 0, 0), 30.0, 64, 64)
+  mount.add_to(spec)
+  mj_model = spec.compile()
+  mj_data = mujoco.MjData(mj_model)
+  mujoco.mj_forward(mj_model, mj_data)
+  with wp.ScopedDevice(DEVICE):
+    model = mjwarp.put_model(mj_model)
+    data = mjwarp.put_data(mj_model, mj_data, nworld=2)
+    foreground = _foreground(mj_model, model, data, mount, [WHITE])
+    foreground.draw(_all(2))
+    before = foreground.coverage.numpy().copy()
+    data.mocap_pos.assign(np.float32([[[0, 0, 0]], [[0.4, 0, 0]]]))
+    mjwarp.kinematics(model, data)
+    foreground.draw(_all(2))
+  after = foreground.coverage.numpy()
+
+  assert np.array_equal(after[0], before[0])
+  assert after[1, :, 40:].sum() > before[1, :, 40:].sum() + 50
+
+
+@needs_gpu
+def test_simulated_ground_is_left_to_the_room() -> None:
+  spec = mujoco.MjSpec()
+  ground = spec.worldbody.add_body(name="terrain")  # mjlab's name for it
+  ground.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.01])
+  ball = spec.worldbody.add_body(name="ball", pos=[0, 0, 0.5])
+  ball.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.2, 0, 0])
+  mount = CameraMount("top", "world", (0, 0, 3), (1, 0, 0, 0), 30.0, 64, 64)
+  mount.add_to(spec)
+  mj_model = spec.compile()
+  mj_data = mujoco.MjData(mj_model)
+  mujoco.mj_forward(mj_model, mj_data)
+  with wp.ScopedDevice(DEVICE):
+    model = mjwarp.put_model(mj_model)
+    data = mjwarp.put_data(mj_model, mj_data, nworld=1)
+    foreground = _foreground(mj_model, model, data, mount, [WHITE])
+    foreground.draw(_all(1))
+  coverage = foreground.coverage.numpy()[0]
+
+  assert coverage[32, 32] == 1 and coverage[2, 2] == 0
+  assert mj_model.geom_group.tolist() == [0, 0]  # the model itself is not touched
