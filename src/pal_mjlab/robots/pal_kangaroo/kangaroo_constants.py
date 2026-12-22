@@ -1,5 +1,6 @@
 """Pal Robotics KANGAROO constants."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco
@@ -8,11 +9,18 @@ from mjlab.actuator import BuiltinPositionActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.spec_config import CollisionCfg
 from pal_mjlab import PAL_MJLAB_SRC_PATH
+from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import (
+  GRIPPER_FINGER_RATIOS,
+  GRIPPER_STROKE,
+  GripperActuatorCfg,
+  attach_gripper,
+)
 
 # There are multiple variants of the KANGAROO robot. For simplicity, we only implemented the following:
 # - kangaroo: simplified model with 4 DoF per arm and a fake forearm
 # - kangaroo_hands: simplified model with 5 DoF per arm and a Seed Robotics hand
-# - kangaroo_gripper: simplified model with 7 DoF per arm and a gripper
+# - kangaroo_gripper: simplified model with 7 DoF per arm and a gripper, welded open
+#   or, as moving_grippers, one that opens and closes
 # - kangaroo_full: full model with 4 DoF per arm and a fake forearm
 
 REGEX_LEG_LENGTH_JOINTS_ONLY = r"leg_.*_length_joint"
@@ -170,6 +178,13 @@ def get_kangaroo_grippers_spec() -> mujoco.MjSpec:
   return _load_spec(KANGAROO_GRIPPERS_XML)
 
 
+def get_kangaroo_moving_grippers_spec() -> mujoco.MjSpec:
+  spec = get_kangaroo_grippers_spec()
+  for side in ("left", "right"):
+    attach_gripper(spec, side)
+  return spec
+
+
 ##
 # Actuator Configs
 ##
@@ -268,6 +283,16 @@ INIT_STATE = EntityCfg.InitialStateCfg(
   joint_vel={".*": 0.0},
 )
 
+# The grippers start open.
+MOVING_GRIPPERS_INIT_STATE = replace(
+  INIT_STATE,
+  joint_pos={
+    **INIT_STATE.joint_pos,
+    "gripper_.*_finger_joint": GRIPPER_STROKE,
+    **{name: r * GRIPPER_STROKE for name, r in GRIPPER_FINGER_RATIOS.items()},
+  },
+)
+
 ##
 # Collision Configs
 ##
@@ -291,6 +316,19 @@ FULL_COLLISION = CollisionCfg(
   friction={_FOOT_REGEX: (0.6,)},
 )
 
+_GRIPPER_REGEX = "gripper_.*_collision"
+
+# As FULL_COLLISION, but the grippers hold what they touch, with the friction of their
+# description, 0.9. With their priority it applies whatever the friction of the object.
+MOVING_GRIPPERS_COLLISION = replace(
+  FULL_COLLISION,
+  condim={_GRIPPER_REGEX: 4, _FOOT_REGEX: 3, r"(?!gripper_).*_collision": 1},
+  priority={_GRIPPER_REGEX: 1, _FOOT_REGEX: 1, r"(?!gripper_).*_collision": 0},
+  friction={_GRIPPER_REGEX: (0.9, 5e-3, 1e-4), _FOOT_REGEX: (0.6,)},
+  solref={_GRIPPER_REGEX: (0.01, 1.0)},
+  solimp={_GRIPPER_REGEX: (0.95, 0.99, 0.001)},
+)
+
 ##
 # Articulation Configs
 ##
@@ -307,6 +345,11 @@ KANGAROO_HANDS_ARTICULATION = EntityArticulationInfoCfg(
 )
 KANGAROO_GRIPPERS_ARTICULATION = EntityArticulationInfoCfg(
   actuators=COMMON_ACTUATORS + (KANGAROO_XS_ACTUATOR_CFG,),
+  soft_joint_pos_limit_factor=0.9,
+)
+
+KANGAROO_MOVING_GRIPPERS_ARTICULATION = EntityArticulationInfoCfg(
+  actuators=(*KANGAROO_GRIPPERS_ARTICULATION.actuators, GripperActuatorCfg()),
   soft_joint_pos_limit_factor=0.9,
 )
 
@@ -358,6 +401,16 @@ def get_kangaroo_hands_robot_cfg() -> EntityCfg:
 
 def get_kangaroo_grippers_robot_cfg() -> EntityCfg:
   return _make_robot_cfg("grippers")
+
+
+def get_kangaroo_moving_grippers_robot_cfg() -> EntityCfg:
+  """The grippers robot, with grippers that open and close."""
+  return EntityCfg(
+    init_state=MOVING_GRIPPERS_INIT_STATE,
+    collisions=(MOVING_GRIPPERS_COLLISION,),
+    spec_fn=get_kangaroo_moving_grippers_spec,
+    articulation=KANGAROO_MOVING_GRIPPERS_ARTICULATION,
+  )
 
 
 _EXCLUDED_JOINTS = {
