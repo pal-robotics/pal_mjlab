@@ -158,6 +158,70 @@ def test_what_the_nearest_panoramas_miss_comes_from_the_others(folder, pack) -> 
 
 
 @needs_gpu
+def test_what_only_one_panorama_sees_is_a_flaw_of_the_scan(folder, pack) -> None:
+  # The nearest panorama has a pink stain in mid-air. The other three look through it.
+  pool = RoomPool([folder], num_spots=1, device=DEVICE)
+  distance, colour = pool.panoramas.distance.numpy(), pool.panoramas.colour.numpy()
+  distance[0, :4, 200:280, 200:280] *= 0.6
+  colour[0, :4, 200:280, 200:280] = 0xFF00FF
+  pool.panoramas.distance.assign(distance)
+  pool.panoramas.colour.assign(colour)
+  spot = np.zeros(8, int)
+  _, rotation = random_views(pack, spot, np.random.default_rng(3))
+  position = np.tile(pack.probes.position[0] - [0.04, 0, 0], (8, 1))
+  images = _draw(pool, pack, spot, position, rotation, np.zeros(8), np.zeros((8, 3)))
+  red, green, blue = np.moveaxis(images.astype(int), -1, 0)
+
+  assert ((red > green + 100) & (blue > green + 100)).mean() < 0.001
+
+
+@needs_gpu
+def test_bars_thinner_than_a_pixel_keep_their_light(tmp_path) -> None:
+  # Most pixel centres miss a 6 mm bar 1.4 m away, where a pixel spans 9 mm.
+  splats = join(make_room(furniture=False), pole(1.4, 0.0, half=0.003))
+  eye = np.array([0.0, 0.0, 1.385])
+  probes = bake_probes(splats, eye + np.array(PROBE_OFFSETS))
+  clear = np.eye(1, HEADINGS, dtype=bool)
+  pack = ScenePack("bar", "", "", 0.0, eye[2], np.zeros((1, 2)), clear, probes)
+  pack.save(tmp_path)
+  spot = np.zeros(32, int)
+  position, rotation = random_views(pack, spot, np.random.default_rng(6))
+  views = (pack, spot, position, rotation, np.zeros(32), np.zeros((32, 3)))
+  images = _draw(RoomPool([tmp_path], device=DEVICE), *views)
+  reference, _ = draw_splats(splats, position, rotation, FOVY, WIDTH, HEIGHT)
+  redness = [
+    np.maximum(i[..., 0].astype(int) - i[..., 1] - 30, 0).sum()
+    for i in (reference, images)
+  ]
+  print("bar keeps", redness[1] / redness[0])
+
+  assert redness[1] == pytest.approx(redness[0], rel=0.1)
+
+
+@needs_gpu
+def test_near_things_leave_no_outline_on_what_is_behind(tmp_path) -> None:
+  splats = join(make_room(furniture=False), pole(1.4, 0.0, half=0.04))
+  eye = np.array([0.0, 0.0, 1.385])
+  probes = bake_probes(splats, eye + np.array(PROBE_OFFSETS))
+  clear = np.eye(1, HEADINGS, dtype=bool)
+  pack = ScenePack("post", "", "", 0.0, eye[2], np.zeros((1, 2)), clear, probes)
+  pack.save(tmp_path)
+  spot = np.zeros(32, int)
+  position, rotation = random_views(pack, spot, np.random.default_rng(7))
+  views = (pack, spot, position, rotation, np.zeros(32), np.zeros((32, 3)))
+  images = _draw(RoomPool([tmp_path], device=DEVICE), *views)
+  reference, _ = draw_splats(splats, position, rotation, FOVY, WIDTH, HEIGHT)
+  post, drawn = (i[..., 0].astype(int) - i[..., 1] for i in (reference, images))
+  near = post > 20
+  for _ in range(2):  # two pixels around the post
+    near = near | np.roll(near, 1, 2) | np.roll(near, -1, 2)
+  stray = (drawn - post > 20) & ~near
+  print("stray pixels per post pixel", stray.sum() / near.sum())
+
+  assert stray.sum() < 0.01 * near.sum()
+
+
+@needs_gpu
 def test_same_room_far_from_the_origin(pool, pack) -> None:
   spot = np.zeros(4, int)
   position, rotation = random_views(pack, spot, np.random.default_rng(2))

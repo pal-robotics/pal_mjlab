@@ -19,6 +19,8 @@ _PerProbe = wp.types.vector(_PROBES, wp.float32)
 _HOLE = 20.0
 """Distance given to the holes of a scan, metres. What the scan has can be farther."""
 _NOWHERE = 1e9
+_RIM = 3
+"""Side of the square of pixels in which something nearer spoils a colour."""
 wp.set_module_options(
   {"max_unroll": 0}
 )  # else the walk along a ray takes minutes to compile
@@ -26,7 +28,9 @@ wp.set_module_options(
 
 @wp.struct
 class _Panoramas:
-  colour: wp.array4d[wp.uint32]  # sRGB, red in the lowest byte
+  colour: wp.array4d[
+    wp.uint32
+  ]  # sRGB, red in the lowest byte; the highest: see _mark_rims
   distance: wp.array4d[wp.float16]
   position: wp.array[wp.vec3]
   nearest: wp.array[wp.float32]  # the smallest distance in each panorama
@@ -69,6 +73,8 @@ class RoomPool:
       images.distance[here].assign(distance)
       nearest[here] = np.where(distance > 0, distance, _HOLE).min((1, 2, 3))
       positions[here] = pack.probes.position[there]
+    shape = images.colour.shape
+    wp.launch(_mark_rims, shape, [images.distance], [images.colour], device=device)
     images.position = wp.array(positions, dtype=wp.vec3, device=device)
     images.nearest = wp.array(nearest, dtype=wp.float32, device=device)
     levels = srgb_to_linear(np.arange(256) / 255).astype(np.float32)
@@ -189,6 +195,62 @@ def _colour_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.ve
   return wp.lerp(upper, lower, v)
 
 
+@wp.kernel
+def _mark_rims(distance: wp.array4d[wp.float16], colour: wp.array4d[wp.uint32]):
+  """Mark the pixels right beside something nearer, in the highest byte of their colour.
+
+  Things in a scan fade out at their rims, so these pixels have some of its colour.
+  """
+  probe, face, row, column = wp.tid()
+  n = distance.shape[2]
+  here, nearest = wp.float32(distance[probe, face, row, column]), wp.float32(1e9)
+  for k in range(_RIM * _RIM):
+    i = wp.clamp(row + k // _RIM - _RIM // 2, 0, n - 1)
+    j = wp.clamp(column + k % _RIM - _RIM // 2, 0, n - 1)
+    beside = wp.float32(distance[probe, face, i, j])
+    if beside > 0.0:
+      nearest = wp.min(nearest, beside)
+  if nearest < 0.9 * here:
+    colour[probe, face, row, column] |= wp.uint32(1) << wp.uint32(24)
+
+
+@wp.func
+def _is_rim(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.bool:
+  n = images.colour.shape[2]
+  pixel = face_pixel(direction, n)
+  column = wp.clamp(wp.int32(wp.round(pixel[1])), 0, n - 1)
+  row = wp.clamp(wp.int32(wp.round(pixel[2])), 0, n - 1)
+  packed = images.colour[probe, wp.int32(pixel[0]), row, column]
+  return (packed >> wp.uint32(24)) != wp.uint32(0)
+
+
+@wp.func
+def _surface_colour(images: _Panoramas, probe: wp.int32, point: wp.vec3) -> wp.vec3:
+  """Colour of the surface at a point that the panorama sees, relative to its centre.
+
+  Of the four pixels around it, only those that show this surface count. Otherwise the rims
+  of near things would leave an outline on what is behind them.
+  """
+  n = images.colour.shape[2]
+  pixel, away = face_pixel(point, n), wp.length(point)
+  face = wp.int32(pixel[0])
+  left = wp.clamp(wp.int32(wp.floor(pixel[1])), 0, n - 2)
+  top = wp.clamp(wp.int32(wp.floor(pixel[2])), 0, n - 2)
+  u, v = pixel[1] - wp.float32(left), pixel[2] - wp.float32(top)
+  colour, total = wp.vec3(0.0), wp.float32(0.0)
+  for k in range(4):
+    row, column = top + k // 2, left + k % 2
+    share = wp.where(k % 2 == 1, u, 1.0 - u) * wp.where(k // 2 == 1, v, 1.0 - v)
+    if (
+      wp.abs(wp.float32(images.distance[probe, face, row, column]) - away) < 0.05 * away
+    ):
+      colour += share * _light(images, probe, face, row, column)
+      total += share
+  if total < 0.05:
+    return _colour_at(images, probe, point)
+  return colour / total
+
+
 @wp.func
 def _is_surface(
   images: _Panoramas, spot: wp.int32, probe: wp.int32, point: wp.vec3
@@ -201,8 +263,10 @@ def _is_surface(
   through = wp.int32(0)
   for i in range(_PROBES):
     out = point - images.position[spot * _PROBES + i]
+    # Right beside something nearer it may have missed the point by a pixel.
     if _scanned_at(images, spot * _PROBES + i, out) > 1.03 * wp.length(out):
-      through += 1
+      if not _is_rim(images, spot * _PROBES + i, out):
+        through += 1
   return through < 2
 
 
@@ -322,10 +386,11 @@ def _look(
   for i in range(_PROBES):
     if away[i] > 0.0 and away[i] < 1.03 * end:
       start = camera - images.position[spot * _PROBES + i]
+      point = start + direction * away[i]
       weight = 1.0 / (wp.length_sq(start) + 1e-6)
-      colour += weight * _colour_at(
-        images, spot * _PROBES + i, start + direction * away[i]
-      )
+      if _is_rim(images, spot * _PROBES + i, point):
+        weight *= 0.01  # another panorama may see it clean
+      colour += weight * _surface_colour(images, spot * _PROBES + i, point)
       total += weight
   return colour / total
 
