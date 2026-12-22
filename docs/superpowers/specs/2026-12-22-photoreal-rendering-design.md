@@ -11,8 +11,9 @@ robot's camera sees in real rooms, in hundreds of environments at once, on one G
 also runs the physics and the learning.
 
 The policies will probably not learn from scratch: a trained supermimic policy keeps the
-balance and moves the body, and the new policy commands it. That needs fewer environments,
-and leaves more GPU time for each image.
+balance and moves the body, and the new policy commands it. Each policy learns one task,
+such as picking up a box or pouring water into a glass, in about 512 environments. That
+leaves more GPU time for each image than thousands of environments would.
 
 The two published humanoid results closest to ours both point at visual variety as what
 decides transfer. In DoorMan's simulation-only ablation (arXiv 2512.01061), randomising
@@ -29,8 +30,7 @@ used the same kind of camera as ours, at 108×192.
    camera has no jagged edges.
 4. **Images that transfer, then speed.** Where the two conflict, realism wins: shadows,
    reflections and materials are not cut to reach a number of images per second. Speed is
-   measured on kirby at 256, 512 and 1024 environments after each step, and sets how many
-   environments we train with. At most 6 GB of GPU memory.
+   measured on kirby at 512 environments after each step. At most 6 GB of GPU memory.
 5. **Scenes are data.** Moving from InteriorGS to our internal scans changes a folder, not
    code.
 6. **No forks.** Unmodified mjlab and mujoco_warp 4.2, from `pal_mjlab`.
@@ -178,6 +178,11 @@ Materials: the robot gets a small hand-made set (painted shell, anodised metal, 
 black plastic), projected from three sides because its STL meshes have no texture
 coordinates. Tables and objects draw from CC0 material libraries.
 
+Glass and water bend and reflect what is behind them, the scanned room included. The room is
+added after the foreground, so the coverage mask alone is not enough for them: the bent rays
+that leave the glass must look up the room themselves. How water moves is not part of this
+design; it belongs to the pouring task.
+
 ### 4. The camera
 
 Applied on the GPU to the finished linear image, per environment, in the order the real
@@ -217,7 +222,7 @@ range in one config, and each can be switched off, so that we can measure what i
 |---|---|---|
 | Is the baked room right? | Against native splats, on real scans, over the supported range | At least 32 dB on background pixels; no ghost edge wider than 2 pixels in the contact sheet |
 | Is the foreground right? | A grey ball and a chrome ball in each scene against a slow, many-ray reference | Mean brightness within 10% |
-| Is it fast? | Frames/s with and without background, laptop and kirby (queued) | No pass mark: kirby's numbers at 256, 512 and 1024 environments set how many we train with |
+| Is it fast? | Frames/s with and without background, laptop and kirby (queued) | No pass mark: reported after each step at 512 environments |
 | Does it look like our camera? | A small classifier on features of a frozen vision model tells real frames from simulated ones | Reported after each step of the work. If a step does not lower it, we find out why before the next |
 | Does it break? | 30 minutes of random resets and scene swaps | No growing memory, no empty or invalid pixels |
 
@@ -251,7 +256,8 @@ Each step ends with images to look at and numbers. The first pixel policy is the
 Policies must work anywhere; MuJoCo 4.2 only; baked splats + PBR; upper torso D435i first;
 InteriorGS for testing, then an internal dataset; current torso shell; real moving grippers
 with their impedance control; a supermimic policy as the likely whole-body controller, and
-images that transfer before images per second.
+images that transfer before images per second; about 512 environments, one policy per task,
+glass and water among the things it must handle.
 
 ## Decided in this document
 
