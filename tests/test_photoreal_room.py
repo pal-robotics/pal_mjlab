@@ -1,0 +1,182 @@
+"""The baked room behind the robot, against the splats it was baked from."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+import warp as wp
+
+pytest.importorskip("mujoco_warp", minversion="4.2")
+
+from pal_mjlab.photoreal.bake import draw_splats
+from pal_mjlab.photoreal.cubemap import linear_to_srgb, srgb_to_linear
+from pal_mjlab.photoreal.report import psnr, random_views
+from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
+from pal_mjlab.photoreal.scene_pack import ScenePack, make_pack
+from photoreal_rooms import make_room
+
+DEVICE = "cuda:0"
+WIDTH, HEIGHT, FOVY = 212, 120, 42.5
+needs_gpu = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
+
+
+@pytest.fixture(scope="module")
+def folder(tmp_path_factory) -> Path:
+  path = tmp_path_factory.mktemp("packs") / "room"
+  make_pack(make_room(), "room", "made up", "CC0", spots=3).save(path)
+  return path
+
+
+@pytest.fixture(scope="module")
+def pack(folder: Path) -> ScenePack:
+  return ScenePack.load(folder)
+
+
+@pytest.fixture(scope="module")
+def pool(folder: Path) -> RoomPool:
+  return RoomPool([folder], device=DEVICE)
+
+
+def _turned(yaw: np.ndarray) -> np.ndarray:
+  """(k, 3, 3) turns about the vertical."""
+  c, s, o = np.cos(yaw), np.sin(yaw), np.zeros_like(yaw)
+  return np.stack([c, -s, o, s, c, o, o, o, o + 1], -1).reshape(-1, 3, 3)
+
+
+def _empty(count: int) -> SimpleNamespace:
+  shape = (count, HEIGHT, WIDTH)
+  return SimpleNamespace(
+    linear=wp.zeros(shape, dtype=wp.vec3, device=DEVICE),
+    coverage=wp.zeros(shape, dtype=wp.float32, device=DEVICE),
+  )
+
+
+def _draw(pool, pack, spot, position, rotation, yaw, origin, foreground=None, **kwargs):
+  """Draw cameras given in the room, for robots that stand elsewhere in the world."""
+  count = len(position)
+  rooms = EnvRooms(count, DEVICE)
+  rooms.spot.assign(spot.astype(np.int32))
+  rooms.yaw.assign(yaw.astype(np.float32))
+  rooms.origin.assign(origin.astype(np.float32))
+  on_floor = np.c_[pack.spot_xy[spot], np.full(count, pack.floor_z)]
+  back = _turned(-yaw)
+  in_world = np.einsum("kij,kj->ki", back, position - on_floor) + origin
+  out = kwargs.pop("out", None)
+  if out is None:
+    out = wp.zeros((count, HEIGHT, WIDTH), dtype=wp.uint32, device=DEVICE)
+  draw_room(
+    pool,
+    rooms,
+    wp.array(in_world.astype(np.float32), dtype=wp.vec3, device=DEVICE),
+    wp.array((back @ rotation).astype(np.float32), dtype=wp.mat33, device=DEVICE),
+    wp.array(np.float32([FOVY]), device=DEVICE),
+    foreground or _empty(count),
+    kwargs.pop("active", wp.ones(count, dtype=wp.int32, device=DEVICE)),
+    out,
+  )
+  images = out.numpy().view(np.uint8).reshape(count, HEIGHT, WIDTH, 4)
+  return images[..., :3].copy()
+
+
+@needs_gpu
+def test_close_to_the_real_splats(pool, pack) -> None:
+  rng = np.random.default_rng(1)
+  spot = np.arange(48) % pool.num_spots
+  position, rotation = random_views(pack, spot, rng)
+  yaw = rng.uniform(-np.pi, np.pi, 48)
+  origin = np.c_[rng.uniform(-50, 50, (48, 2)), np.zeros(48)]
+  images = _draw(pool, pack, spot, position, rotation, yaw, origin)
+  reference, _ = draw_splats(make_room(), position, rotation, FOVY, WIDTH, HEIGHT)
+
+  assert psnr(images, reference) > 31.5  # 32.2 while planning
+
+
+@needs_gpu
+def test_same_room_far_from_the_origin(pool, pack) -> None:
+  spot = np.zeros(4, int)
+  position, rotation = random_views(pack, spot, np.random.default_rng(2))
+  yaw = np.full(4, 0.7)
+  near, far = (
+    _draw(pool, pack, spot, position, rotation, yaw, np.tile(origin, (4, 1)))
+    for origin in ([0.0, 0.0, 0.0], [180.0, -240.0, 0.0])
+  )
+
+  assert near.std() > 20
+  # Rounding moves a few rays across the edge of a pixel of the panorama.
+  assert np.percentile(np.abs(near.astype(int) - far.astype(int)), 99.5) <= 2
+
+
+@needs_gpu
+def test_covered_pixels_are_the_foreground(pool, pack) -> None:
+  spot = np.zeros(3, int)
+  view = random_views(pack, spot[:1], np.random.default_rng(3))
+  position, rotation = (np.repeat(v, 3, 0) for v in view)
+  foreground = _empty(3)
+  coverage = np.array([0.0, 0.5, 1.0], np.float32)
+  foreground.coverage.assign(np.tile(coverage[:, None, None], (1, HEIGHT, WIDTH)))
+  linear = np.array([0.0, 0.1, 0.2], np.float32)
+  foreground.linear.assign(np.tile(linear[:, None, None, None], (1, HEIGHT, WIDTH, 3)))
+  room, half, covered = _draw(
+    pool, pack, spot, position, rotation, np.zeros(3), np.zeros((3, 3)), foreground
+  )
+  mixed = 255 * linear_to_srgb(0.1 + 0.5 * srgb_to_linear(room / 255))
+
+  assert (covered == round(float(255 * linear_to_srgb(np.array(0.2))))).all()
+  assert np.abs(half - mixed).max() <= 1.5
+
+
+@needs_gpu
+def test_inactive_environments_keep_their_image(pool, pack) -> None:
+  spot = np.zeros(2, int)
+  position, rotation = random_views(pack, spot, np.random.default_rng(4))
+  out = wp.full((2, HEIGHT, WIDTH), wp.uint32(7), dtype=wp.uint32, device=DEVICE)
+  active = wp.array([0, 1], dtype=wp.int32, device=DEVICE)
+  still = (np.zeros(2), np.zeros((2, 3)))
+  _draw(pool, pack, spot, position, rotation, *still, active=active, out=out)
+
+  assert (out.numpy()[0] == 7).all()
+  assert out.numpy()[1].std() > 0
+
+
+@needs_gpu
+def test_environments_without_a_room_are_black(pool) -> None:
+  rooms = EnvRooms(1, DEVICE)
+  out = wp.ones((1, HEIGHT, WIDTH), dtype=wp.uint32, device=DEVICE)
+  camera = wp.zeros(1, dtype=wp.vec3, device=DEVICE)
+  turn = wp.array(np.eye(3, dtype="f4")[None], dtype=wp.mat33, device=DEVICE)
+  fovy = wp.array(np.float32([FOVY]), device=DEVICE)
+  active = wp.ones(1, dtype=wp.int32, device=DEVICE)
+  draw_room(pool, rooms, camera, turn, fovy, _empty(1), active, out)
+
+  assert (out.numpy() == 0xFF000000).all()
+
+
+@needs_gpu
+def test_equirect_matches_the_panorama(pool, pack) -> None:
+  light = pool.equirect(0)
+  assert light.shape == (128, 256, 3) and light.dtype == np.float32
+
+  # The window is on the +x wall at y = 0.5, z = 1.6: just left of the centre column.
+  eye = pack.probes.position[0]
+  to_window = np.array([3.5, 0.5, 1.6]) - eye
+  azimuth = np.arctan2(to_window[1], to_window[0])
+  elevation = np.arctan2(to_window[2], np.linalg.norm(to_window[:2]))
+  row, column = (0.5 - elevation / np.pi) * 128, (0.5 - azimuth / (2 * np.pi)) * 256
+  bright = np.argwhere(light.min(-1) > 0.9)
+
+  assert np.abs(bright.mean(0) + 0.5 - [row, column]).max() < 1.5
+  assert light.mean() == pytest.approx(
+    srgb_to_linear(pack.probes.rgb[0] / 255).mean(), rel=0.1
+  )
+
+
+@needs_gpu
+def test_pool_takes_spots_from_every_pack(folder, pool) -> None:
+  shared = RoomPool([folder, folder], num_spots=4, device=DEVICE)
+
+  assert shared.num_spots == 4 and pool.num_spots == 3
+  # First spot of each pack, then the second of each.
+  assert torch.equal(shared.clear_headings, pool.clear_headings[[0, 0, 1, 1]])
+  assert np.array_equal(shared.equirect(2), pool.equirect(1))
