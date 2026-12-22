@@ -58,9 +58,10 @@ used the same kind of camera as ours, at 108×192.
   laptop RTX 5060, 8 GB.
 - The camera is where the URDF puts it: 0.42 m above the waist, 30° down. The torso shell in
   the model now has the matching recess.
-- InteriorGS needs its terms accepted by a person with a Hugging Face account. It is for
-  testing this pipeline; no policy meant for the robot is trained on it unless its terms
-  allow that.
+- InteriorGS allows only non-commercial research and education, forbids redistribution, and
+  binds the employer of whoever accepts, who states that they may sign for it (terms 1, 2 and
+  7). Until that is settled nothing depends on it, and no policy meant for the robot is
+  trained on it.
 
 ## Approaches considered
 
@@ -87,6 +88,10 @@ So the baked room adds 34% to the frame time at 512 environments and 15% at 1024
 Baked against native, on the background pixels: 34.1 dB with the base within ±5 cm of the
 bake point, 32.7 dB within ±15 cm, 30.0 dB within ±30 cm. The visible error is a ghost edge
 beside nearby furniture. These rooms were synthetic; real scans are still to be measured.
+
+Measured again while planning, over the whole supported range at 212×120: 28.3 dB with one
+panorama, 32.2 dB with four and the two-panorama lookup described below. Eight panoramas, or
+sharper ones, give no more. The lookup costs 12 µs per image on the laptop.
 
 ## Design
 
@@ -124,8 +129,8 @@ lamp is as bright as white paper. Used as they are they give flat light and no s
 baker finds the clipped areas and restores their brightness to a range typical of windows
 and lamps; training randomises that factor.
 
-A reader per dataset turns its files into splats. The first reads the compressed PLY files of
-InteriorGS; the internal scans get their own when they exist.
+A reader turns scan files into splats. It reads the standard PLY that splat trainers export,
+which is what our own scans will be, and the compressed PLY of InteriorGS.
 
 ### 2. The room behind the robot
 
@@ -139,8 +144,9 @@ light is blocked.
 
 First supported range: the camera within ±30 cm of its spot sideways and ±15 cm in height, to
 cover squatting and leaning, at any heading. Turning costs nothing, only moving does. If real
-scans miss the quality mark, we add probes, up to 8 per spot, and shrink the pool to pay for
-them; the range and the mark stay. Walking further needs more probes, not another method.
+scans miss the quality mark, we clean the panoramas where an edge mixes two objects, then place
+the probes farther apart; the range and the mark stay. More probes on the same spot do not
+help. Walking further needs more spots, not another method.
 
 ### 3. The foreground
 
@@ -213,8 +219,9 @@ Automatic tests use a small splat room generated in code, so they need no downlo
 ## Order of work
 
 1. The foreground trial: `raywarp` or our own kernel.
-2. Scene pack, baker and InteriorGS reader, with a contact sheet of real scans.
-3. The room behind the robot, as an mjlab sensor, measured against native splats.
+2. Scene pack, baker and scan reader.
+3. The room behind the robot, as an mjlab sensor, measured against native splats, with a
+   contact sheet of real scans.
 4. Materials and room lighting.
 5. The camera model and randomisation.
 6. A demo environment: Kangaroo at a table with an object, thousands of rooms, speed measured
@@ -228,7 +235,8 @@ Each step ends with images to look at and numbers. The first pixel policy is the
   few hundred, colour, from at least five different rooms, with the arms in view, and the
   streaming mode noted. Without them the camera model uses published values and that test
   cannot run. Steps 1 to 4 do not wait for them.
-- **InteriorGS**: its terms accepted, before step 2.
+- **Real scans we may use**, at least three, by the end of step 3: our own rooms, or InteriorGS
+  once its terms are settled with the company. Until then the work runs on generated rooms.
 - A yes to installing `raywarp` in a separate throwaway environment, for step 1.
 
 ## Decided by Oscar
