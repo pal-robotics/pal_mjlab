@@ -19,7 +19,8 @@ from mjlab.scene import SceneCfg
 from mjlab.sim import MujocoCfg, SimulationCfg
 from mjlab.tasks.manipulation.mdp.observations import camera_rgb
 from mjlab.terrains import TerrainEntityCfg
-from pal_mjlab.photoreal.camera_mount import CameraMount
+from pal_mjlab.photoreal.camera_mount import TORSO_D435I, CameraMount
+from pal_mjlab.photoreal.look import LookCfg, look
 from pal_mjlab.photoreal.scene_pack import HEADINGS, find_floor, find_spots, make_pack
 from pal_mjlab.photoreal.sensor import PhotorealCameraCfg, randomize_room
 from photoreal_rooms import make_room
@@ -262,3 +263,14 @@ def test_light_and_room_turn_together(tmp_path) -> None:
     assert abs(brighter_right(i, ball)) > 20
     assert (brighter_right(i, room) > 0) == (brighter_right(i, ball) > 0)
   assert (brighter_right(0, room) > 0) != (brighter_right(1, room) > 0)
+
+
+def test_look_draws_a_grid_of_environments(folder) -> None:
+  grid = look(LookCfg((folder,), folder / "grid.png", rows=1, columns=2))
+  height, width = TORSO_D435I.height, TORSO_D435I.width
+
+  assert grid.shape == (height, 2 * width, 3) and grid.dtype == np.uint8
+  left, right = grid[:, :width].astype(int), grid[:, width:].astype(int)
+  assert np.abs(left[:40] - right[:40]).mean() > 2  # another part of the room
+  # At the bottom both see their own table, in slightly different light.
+  assert np.abs(left[-15:, 60:150] - right[-15:, 60:150]).max() < 60
