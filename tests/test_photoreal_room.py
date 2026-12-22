@@ -10,12 +10,17 @@ import warp as wp
 
 pytest.importorskip("mujoco_warp", minversion="4.2")
 
-from pal_mjlab.photoreal.bake import draw_splats
+from pal_mjlab.photoreal.bake import bake_probes, draw_splats
 from pal_mjlab.photoreal.cubemap import linear_to_srgb, srgb_to_linear
 from pal_mjlab.photoreal.report import psnr, random_views
 from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
-from pal_mjlab.photoreal.scene_pack import ScenePack, make_pack
-from photoreal_rooms import make_room
+from pal_mjlab.photoreal.scene_pack import (
+  HEADINGS,
+  PROBE_OFFSETS,
+  ScenePack,
+  make_pack,
+)
+from photoreal_rooms import join, make_room, pole
 
 DEVICE = "cuda:0"
 WIDTH, HEIGHT, FOVY = 212, 120, 42.5
@@ -103,6 +108,35 @@ def test_more_rays_come_closer_to_the_splats(pool, pack) -> None:
   one, four = (psnr(_draw(*views, samples=n), reference) for n in (1, 2))
 
   assert four > one + 0.3
+
+
+@needs_gpu
+def test_thin_things_close_by_stay_whole(tmp_path) -> None:
+  # Every panorama sees the wall behind the post too, and must not settle for it.
+  splats = join(make_room(furniture=False), pole(1.4, 0.0))
+  eye = np.array([0.0, 0.0, 1.385])
+  probes = bake_probes(splats, eye + np.array(PROBE_OFFSETS))
+  clear = np.eye(1, HEADINGS, dtype=bool)  # along +x, to the post
+  pack = ScenePack("post", "", "", 0.0, eye[2], np.zeros((1, 2)), clear, probes)
+  pack.save(tmp_path)
+  spot = np.zeros(16, int)
+  position, rotation = random_views(pack, spot, np.random.default_rng(5))
+  images = _draw(
+    RoomPool([tmp_path], device=DEVICE),
+    pack,
+    spot,
+    position,
+    rotation,
+    np.zeros(16),
+    np.zeros((16, 3)),
+  )
+  reference, _ = draw_splats(splats, position, rotation, FOVY, WIDTH, HEIGHT)
+  post, drawn = (i[..., 0].astype(int) - i[..., 1] > 60 for i in (reference, images))
+  core = post & np.roll(post, 1, 2) & np.roll(post, -1, 2)  # without its soft rim
+
+  assert core.sum() > 5_000
+  assert drawn[core].mean() > 0.98
+  assert drawn.sum() < 1.05 * post.sum()
 
 
 @needs_gpu

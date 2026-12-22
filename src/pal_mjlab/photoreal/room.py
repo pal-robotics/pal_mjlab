@@ -18,6 +18,10 @@ _PROBES = len(PROBE_OFFSETS)
 _PerProbe = wp.types.vector(_PROBES, wp.float32)
 _HOLE = 20.0
 """Distance given to the holes of a scan, metres."""
+_NOWHERE = 1e9
+wp.set_module_options(
+  {"max_unroll": 0}
+)  # else the walk along a ray takes minutes to compile
 
 
 @wp.struct
@@ -25,6 +29,7 @@ class _Panoramas:
   colour: wp.array4d[wp.uint32]  # sRGB, red in the lowest byte
   distance: wp.array4d[wp.float16]
   position: wp.array[wp.vec3]
+  nearest: wp.array[wp.float32]  # the smallest distance in each panorama
   to_linear: wp.array[wp.float32]
 
 
@@ -51,15 +56,19 @@ class RoomPool:
     images.colour = wp.empty((count, 6, n, n), dtype=wp.uint32, device=device)
     images.distance = wp.empty((count, 6, n, n), dtype=wp.float16, device=device)
     positions = np.empty((count, 3), np.float32)
+    nearest = np.empty(count, np.float32)
     for spot, (pack, i) in enumerate(chosen):
       here = slice(spot * _PROBES, (spot + 1) * _PROBES)
       there = slice(i * _PROBES, (i + 1) * _PROBES)
       rgb = pack.probes.rgb[there].astype(np.uint32)
       packed = rgb[..., 0] | rgb[..., 1] << 8 | rgb[..., 2] << 16
       images.colour[here].assign(packed)
-      images.distance[here].assign(np.ascontiguousarray(pack.probes.distance[there]))
+      distance = np.ascontiguousarray(pack.probes.distance[there])
+      images.distance[here].assign(distance)
+      nearest[here] = np.where(distance > 0, distance, _HOLE).min((1, 2, 3))
       positions[here] = pack.probes.position[there]
     images.position = wp.array(positions, dtype=wp.vec3, device=device)
+    images.nearest = wp.array(nearest, dtype=wp.float32, device=device)
     levels = srgb_to_linear(np.arange(256) / 255).astype(np.float32)
     images.to_linear = wp.array(levels, device=device)
     self.panoramas = images
@@ -106,25 +115,20 @@ def draw_room(
     out: uint32 (num_envs, height, width), sRGB with red in the lowest byte.
     samples: rays per pixel, along each side.
   """
+  cameras = _Cameras()
+  cameras.spot_points = pool.spot_points
+  cameras.spot, cameras.yaw, cameras.origin = rooms.spot, rooms.yaw, rooms.origin
+  cameras.position, cameras.rotation, cameras.fovy = cam_pos, cam_mat, fovy
+  shown = [pool.panoramas, cameras]
+  coverage, device = foreground.coverage, out.device
+  ends = wp.empty(out.shape, dtype=wp.float32, device=device)
+  wp.launch(_find_ends, out.shape, [*shown, coverage, active], [ends], device=device)
   wp.launch(
     _draw_room,
     out.shape,
-    [
-      pool.panoramas,
-      pool.spot_points,
-      rooms.spot,
-      rooms.yaw,
-      rooms.origin,
-      cam_pos,
-      cam_mat,
-      fovy,
-      foreground.linear,
-      foreground.coverage,
-      active,
-      samples,
-    ],
+    [*shown, foreground.linear, coverage, active, ends, samples],
     [out],
-    device=out.device,
+    device=device,
   )
 
 
@@ -172,49 +176,139 @@ def _colour_at(images: _Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.ve
 
 
 @wp.func
-def _hit(
-  images: _Panoramas, probe: wp.int32, start: wp.vec3, direction: wp.vec3
-) -> wp.vec2:
-  """How far a ray goes until it meets what the panorama saw, and by how much it misses.
+def _is_surface(
+  images: _Panoramas, spot: wp.int32, probe: wp.int32, point: wp.vec3
+) -> wp.bool:
+  """Whether a panorama sees a surface at a point, and no two others see through it."""
+  out = point - images.position[probe]
+  away = wp.length(out)
+  if wp.abs(_distance_at(images, probe, out) - away) >= 0.01 * away:
+    return False
+  through = wp.int32(0)
+  for i in range(_PROBES):
+    out = point - images.position[spot * _PROBES + i]
+    seen = _distance_at(images, spot * _PROBES + i, out)
+    if seen < _HOLE and seen > 1.03 * wp.length(out):  # a hole tells nothing
+      through += 1
+  return through < 2
 
-  `start` is relative to the panorama's centre. The miss is a fraction of the distance;
-  it is large where something hides that part of the room from the panorama.
+
+@wp.func
+def _hit(
+  images: _Panoramas,
+  spot: wp.int32,
+  probe: wp.int32,
+  camera: wp.vec3,
+  direction: wp.vec3,
+) -> wp.float32:
+  """How far a ray goes until it meets a surface that the panorama sees, or -1.
+
+  Seen from the panorama, the points of the ray lie on an arc. We walk along it, in steps of
+  four pixels, until the ray dives under what is seen there. That is either its surface or,
+  where the distance jumps, only its edge: then the ray passes behind it, and the walk goes
+  on.
   """
-  t = _distance_at(images, probe, direction)
-  for _ in range(4):
+  start = camera - images.position[probe]
+  # Up to here the ray is closer to the panorama than anything it sees.
+  along, nearest = wp.dot(start, direction), images.nearest[probe]
+  reach = nearest * nearest - wp.length_sq(start) + along * along
+  first = wp.max(0.1, wp.sqrt(wp.max(reach, 0.0)) - along)
+  arc = wp.acos(
+    wp.clamp(wp.dot(wp.normalize(start + direction * first), direction), -1.0, 1.0)
+  )
+  steps = 1 + wp.int32(arc * wp.float32(images.distance.shape[2]) / 8.0)
+
+  before, clear = wp.float32(first), wp.bool(True)
+  for k in range(steps):
+    t = first / (1.0 - (wp.float32(k) + 0.999) / wp.float32(steps))
     point = start + direction * t
-    t = wp.max(0.05, t + _distance_at(images, probe, point) - wp.length(point))
-  point = start + direction * t
-  away = wp.length(point)
-  return wp.vec2(t, wp.abs(_distance_at(images, probe, point) - away) / away)
+    free = _distance_at(images, probe, point) > wp.length(point)
+    if clear and not free:
+      low, high = wp.float32(before), wp.float32(t)
+      for _ in range(5):
+        middle = 2.0 * low * high / (low + high)
+        point = start + direction * middle
+        if _distance_at(images, probe, point) > wp.length(point):
+          low = middle
+        else:
+          high = middle
+      end = wp.float32(high)
+      for _ in range(2):
+        point = start + direction * end
+        end += _distance_at(images, probe, point) - wp.length(point)
+        end = wp.clamp(end, 0.97 * low, 1.03 * high)
+      if _is_surface(images, spot, probe, camera + direction * end):
+        return end
+    clear, before = free, t
+  return -1.0
+
+
+@wp.func
+def _settle_once(
+  images: _Panoramas,
+  probe: wp.int32,
+  start: wp.vec3,
+  direction: wp.vec3,
+  end: wp.float32,
+) -> wp.float32:
+  point = start + direction * end
+  return wp.max(end + _distance_at(images, probe, point) - wp.length(point), 0.05)
+
+
+@wp.func
+def _settle(
+  images: _Panoramas,
+  probe: wp.int32,
+  start: wp.vec3,
+  direction: wp.vec3,
+  guess: wp.float32,
+) -> wp.float32:
+  """How far a ray goes until it meets what the panorama sees, close to a guess."""
+  end = wp.float32(guess)
+  for _ in range(2):  # more of them wander off to other surfaces
+    end = _settle_once(images, probe, start, direction, end)
+  return end
 
 
 @wp.func
 def _look(
-  images: _Panoramas, spot: wp.int32, camera: wp.vec3, direction: wp.vec3
+  images: _Panoramas,
+  spot: wp.int32,
+  camera: wp.vec3,
+  direction: wp.vec3,
+  guesses: wp.vec3,
 ) -> wp.vec3:
   """Linear colour of the room along a ray, from the panoramas that see where it ends.
 
-  What a panorama says is right if the point it gives is on a surface it sees. The nearest
-  such point is where the ray ends, whichever panorama found it. If none did, the closest
-  panorama has the best guess.
+  Each panorama tries the guesses in turn, nearest first. The nearest surface found is where
+  the ray ends, whichever panorama found it. If none did, the closest panorama has the best
+  idea of what is there.
   """
-  away, miss = _PerProbe(), _PerProbe()
-  end, closest = wp.float32(1e9), wp.float32(1e9)
+  away = _PerProbe()
+  end, least, closest = wp.float32(_NOWHERE), wp.float32(_NOWHERE), wp.int32(0)
   for i in range(_PROBES):
-    start = camera - images.position[spot * _PROBES + i]
-    hit = _hit(images, spot * _PROBES + i, start, direction)
-    away[i] = hit[0]
-    miss[i] = hit[1]
-    closest = wp.min(closest, wp.length_sq(start))
-    if hit[1] < 0.01:
-      end = wp.min(end, hit[0])
+    probe = spot * _PROBES + i
+    start = camera - images.position[probe]
+    for g in range(3):
+      if away[i] == 0.0 and guesses[g] < _NOWHERE:
+        t = _settle(images, probe, start, direction, guesses[g])
+        if _is_surface(images, spot, probe, camera + direction * t):
+          away[i] = t
+          end = wp.min(end, t)
+    aside = wp.length_sq(start)
+    if aside < least:
+      least, closest = aside, probe
+  if end == _NOWHERE:
+    start = camera - images.position[closest]
+    # Mostly at the rim of something, where the search flips between it and what is behind.
+    t = _settle(images, closest, start, direction, _HOLE)
+    t = wp.min(t, _settle_once(images, closest, start, direction, t))
+    return _colour_at(images, closest, start + direction * t)
 
   colour, total = wp.vec3(0.0), wp.float32(0.0)
   for i in range(_PROBES):
-    start = camera - images.position[spot * _PROBES + i]
-    guess = end > 1e8 and wp.length_sq(start) <= closest
-    if guess or (miss[i] < 0.01 and away[i] < 1.03 * end):
+    if away[i] > 0.0 and away[i] < 1.03 * end:
+      start = camera - images.position[spot * _PROBES + i]
       weight = 1.0 / (wp.length_sq(start) + 1e-6)
       colour += weight * _colour_at(
         images, spot * _PROBES + i, start + direction * away[i]
@@ -230,41 +324,105 @@ def _srgb8(light: wp.float32) -> wp.uint32:
   return wp.uint32(255.0 * curved + 0.5)
 
 
+@wp.struct
+class _Cameras:
+  """Every environment's camera and the room it is in."""
+
+  spot_points: wp.array[wp.vec3]
+  spot: wp.array[wp.int32]
+  yaw: wp.array[wp.float32]
+  origin: wp.array[wp.vec3]
+  position: wp.array[wp.vec3]
+  rotation: wp.array[wp.mat33]
+  fovy: wp.array[wp.float32]
+
+
+@wp.func
+def _place_in_room(cameras: _Cameras, i: wp.int32) -> wp.vec3:
+  up = wp.vec3(0.0, 0.0, 1.0)
+  into_room = wp.quat_from_axis_angle(up, cameras.yaw[i])
+  offset = wp.quat_rotate(into_room, cameras.position[i] - cameras.origin[i])
+  return cameras.spot_points[cameras.spot[i]] + offset
+
+
+@wp.func
+def _ray_in_room(
+  cameras: _Cameras,
+  i: wp.int32,
+  column: wp.float32,
+  row: wp.float32,
+  width: wp.int32,
+  height: wp.int32,
+) -> wp.vec3:
+  """Direction through a point of the image; the first pixel spans 0 to 1."""
+  fovy = cameras.fovy[i % cameras.fovy.shape[0]]
+  pixel = wp.tan(0.5 * wp.radians(fovy)) / (0.5 * wp.float32(height))
+  x = (column - 0.5 * wp.float32(width)) * pixel
+  y = (0.5 * wp.float32(height) - row) * pixel
+  direction = wp.normalize(cameras.rotation[i] @ wp.vec3(x, y, -1.0))
+  up = wp.vec3(0.0, 0.0, 1.0)
+  return wp.quat_rotate(wp.quat_from_axis_angle(up, cameras.yaw[i]), direction)
+
+
+@wp.kernel
+def _find_ends(
+  images: _Panoramas,
+  cameras: _Cameras,
+  coverage: wp.array3d[wp.float32],
+  active: wp.array[wp.int32],
+  ends: wp.array3d[wp.float32],
+):
+  """How far the room is from the camera at the centre of every pixel that shows it."""
+  i, row, column = wp.tid()
+  ends[i, row, column] = _NOWHERE
+  spot = cameras.spot[i]
+  if active[i] == 0 or spot < 0 or coverage[i, row, column] >= 1.0:
+    return
+  camera = _place_in_room(cameras, i)
+  x, y = wp.float32(column) + 0.5, wp.float32(row) + 0.5
+  direction = _ray_in_room(cameras, i, x, y, ends.shape[2], ends.shape[1])
+  end = wp.float32(_NOWHERE)
+  for k in range(_PROBES):
+    away = _hit(images, spot, spot * _PROBES + k, camera, direction)
+    if away > 0.0:
+      end = wp.min(end, away)
+  ends[i, row, column] = end
+
+
 @wp.kernel
 def _draw_room(
   images: _Panoramas,
-  spot_points: wp.array[wp.vec3],
-  spots: wp.array[wp.int32],
-  yaws: wp.array[wp.float32],
-  origins: wp.array[wp.vec3],
-  cam_pos: wp.array[wp.vec3],
-  cam_mat: wp.array[wp.mat33],
-  fovy: wp.array[wp.float32],
+  cameras: _Cameras,
   linear: wp.array3d[wp.vec3],
   coverage: wp.array3d[wp.float32],
   active: wp.array[wp.int32],
+  ends: wp.array3d[wp.float32],
   samples: wp.int32,
   out: wp.array3d[wp.uint32],
 ):
   i, row, column = wp.tid()
   if active[i] == 0:
     return
+  height, width = out.shape[1], out.shape[2]
   light = linear[i, row, column]
   covered = coverage[i, row, column]
-  spot = spots[i]
+  spot = cameras.spot[i]
   if covered < 1.0 and spot >= 0:
-    height, width = wp.float32(out.shape[1]), wp.float32(out.shape[2])
-    half = wp.tan(0.5 * wp.radians(fovy[i % fovy.shape[0]])) / (0.5 * height)
-    into_room = wp.quat_from_axis_angle(wp.vec3(0.0, 0.0, 1.0), yaws[i])
-    camera = spot_points[spot] + wp.quat_rotate(into_room, cam_pos[i] - origins[i])
+    # A ray beside the centre may hit something that only a neighbour's centre hits.
+    around = wp.float32(_NOWHERE)
+    for k in range(9):
+      beside = wp.clamp(column + k % 3 - 1, 0, width - 1)
+      around = wp.min(
+        around, ends[i, wp.clamp(row + k // 3 - 1, 0, height - 1), beside]
+      )
+    guesses = wp.vec3(around, ends[i, row, column], _HOLE)
+    camera = _place_in_room(cameras, i)
     room = wp.vec3(0.0)
     for k in range(samples * samples):
-      right = (wp.float32(k % samples) + 0.5) / wp.float32(samples)
-      down = (wp.float32(k // samples) + 0.5) / wp.float32(samples)
-      x = (wp.float32(column) + right - 0.5 * width) * half
-      y = (0.5 * height - wp.float32(row) - down) * half
-      direction = wp.normalize(cam_mat[i] @ wp.vec3(x, y, -1.0))
-      room += _look(images, spot, camera, wp.quat_rotate(into_room, direction))
+      x = wp.float32(column) + (wp.float32(k % samples) + 0.5) / wp.float32(samples)
+      y = wp.float32(row) + (wp.float32(k // samples) + 0.5) / wp.float32(samples)
+      direction = _ray_in_room(cameras, i, x, y, width, height)
+      room += _look(images, spot, camera, direction, guesses)
     light += (1.0 - covered) / wp.float32(samples * samples) * room
   out[i, row, column] = (
     _srgb8(light[0])

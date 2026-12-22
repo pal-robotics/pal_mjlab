@@ -100,3 +100,17 @@ def reflections(tilt_degrees: float = 0.0) -> Splats:
     scale=np.tile(np.float32([0.6, 0.6, 0.01]), (count, 1)),
     rgba=np.tile(np.float32([0.4, 0.3, 0.2, 0.4]), (count, 1)),
   )
+
+
+def pole(x: float, y: float, half: float = 0.02, height: float = 2.0) -> Splats:
+  """A thin red post that stands on the floor."""
+  rng = np.random.default_rng(4)
+  centre, size = np.array([x, y, height / 2]), np.array([half, half, height / 2])
+  position, scale, _ = _box(rng, centre, size, 4_000)
+  count = len(position)
+  return Splats(
+    position=position.astype(np.float32),
+    rotation=np.tile(np.float32([1, 0, 0, 0]), (count, 1)),
+    scale=scale.astype(np.float32),
+    rgba=np.tile(np.float32([0.8, 0.05, 0.05, 0.97]), (count, 1)),
+  )
