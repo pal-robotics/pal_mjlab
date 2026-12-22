@@ -83,3 +83,20 @@ def make_room(seed: int = 3, furniture: bool = True) -> Splats:
     scale=scale.astype(np.float32),
     rgba=np.c_[np.clip(colour, 0, 1), opacity].astype(np.float32),
   )
+
+
+def reflections(tilt_degrees: float = 0.0) -> Splats:
+  """What a glossy floor leaves in a scan: huge, faint splats below it.
+
+  Most are just under the floor, where they cover more area than the floor itself.
+  """
+  rng, count = np.random.default_rng(5), 320
+  half = np.radians(tilt_degrees) / 2
+  position = rng.uniform([-3, -2.5, -0.045], [3, 2.5, -0.02], (count, 3))
+  position[:80, 2] = rng.uniform(-0.2, -0.1, 80)
+  return Splats(
+    position=position.astype(np.float32),
+    rotation=np.tile(np.float32([np.cos(half), np.sin(half), 0, 0]), (count, 1)),
+    scale=np.tile(np.float32([0.6, 0.6, 0.01]), (count, 1)),
+    rgba=np.tile(np.float32([0.4, 0.3, 0.2, 0.4]), (count, 1)),
+  )

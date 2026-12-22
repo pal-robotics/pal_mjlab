@@ -18,7 +18,7 @@ from pal_mjlab.photoreal.scene_pack import (
   make_pack,
 )
 from pal_mjlab.photoreal.splats import Splats
-from photoreal_rooms import ROOM_HALF, join, keep, make_room
+from photoreal_rooms import ROOM_HALF, join, keep, make_room, reflections
 
 needs_gpu = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
 
@@ -38,6 +38,10 @@ def test_floor(furniture: bool, height: float) -> None:
   room.position[:, 2] += height
 
   assert abs(find_floor(room) - height) < 0.02
+
+
+def test_floor_is_not_its_reflection() -> None:
+  assert abs(find_floor(join(make_room(), reflections()))) < 0.005
 
 
 @needs_gpu
@@ -87,6 +91,22 @@ def test_wall_of_a_few_large_splats_has_no_gaps() -> None:
     for bearing in _BEARINGS[headings]:
       x = spot[0] + corners @ [np.cos(bearing), -np.sin(bearing)]
       assert (np.sign(x) == np.sign(spot[0])).all()
+
+
+@needs_gpu
+def test_specks_are_not_obstacles(spots) -> None:
+  # Stray splats a hand above the floor, five to the square metre, as real scans have.
+  rng, count = np.random.default_rng(0), 200
+  specks = Splats(
+    position=rng.uniform([-3.4, -2.9, 0.12], [3.4, 2.9, 0.18], (count, 3)).astype("f4"),
+    rotation=np.tile(np.float32([1, 0, 0, 0]), (count, 1)),
+    scale=np.full((count, 3), 0.02, np.float32),
+    rgba=np.ones((count, 4), np.float32),
+  )
+  xy, clear = find_spots(join(make_room(), specks), 0.0, _CAMERA_HEIGHT, 6)
+
+  assert len(xy) == 6
+  assert clear.sum() > 0.8 * spots[1].sum()
 
 
 @needs_gpu

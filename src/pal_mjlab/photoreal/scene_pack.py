@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy import ndimage
 
 from pal_mjlab.photoreal.bake import Probes, bake_probes, draw_splats
 from pal_mjlab.photoreal.cubemap import FACE_AXES, face_directions, face_tangent
@@ -23,6 +24,10 @@ PROBE_OFFSETS = (
 _CELL = 0.05
 _SOLID = 0.5
 """Opacity over a cell of the floor plan from which it counts as covered."""
+_SPECK_CELLS = 8
+"""Islands of up to this many cells in a free floor are stray splats, not furniture."""
+_REFLECTION = 0.25
+"""How far below a floor its reflections can pass for one, metres."""
 _BODY = (0.1, 1.9)
 """Heights above the floor that the robot takes up, metres."""
 _BODY_RADIUS = 0.35
@@ -137,11 +142,13 @@ def find_floor(splats: Splats) -> float:
   layers, layer = np.unique(np.floor(height / _CELL), return_inverse=True)
   layer_area = np.bincount(layer, area)
   lowest = layers[layer_area >= 0.2 * layer_area.max()][0]
-  # The surface may straddle two layers: take its middle.
+  # A glossy floor has reflections in the scan as well, fainter and below it.
+  above = (layers >= lowest) & (layers <= lowest + round(_REFLECTION / _CELL))
+  lowest = layers[above][layer_area[above].argmax()]
+  # The surface may straddle two layers: take its middle. Splats count one by one here,
+  # or a few large blurs under the floor would outvote all of its detail.
   here = np.abs(height / _CELL - (lowest + 1)) <= 1
-  order = np.argsort(height[here])
-  share = np.cumsum(area[here][order])
-  return float(height[here][order][np.searchsorted(share, share[-1] / 2)])
+  return float(np.median(height[here]))
 
 
 def find_spots(
@@ -180,7 +187,7 @@ def _free_places(splats: Splats, floor_z: float) -> tuple[np.ndarray, np.ndarray
   shape = tuple(np.ceil((high - low) / _CELL).astype(int) + 4)
   floor = _coverage(splats, low, shape, floor_z - 0.075, floor_z + 0.075)
   body = _coverage(splats, low, shape, floor_z + _BODY[0], floor_z + _BODY[1])
-  free = (floor >= _SOLID) & (body < _SOLID)
+  free = _without_specks((floor >= _SOLID) & (body < _SOLID))
   free[[0, -1]] = free[:, [0, -1]] = False  # whatever is outside lands on the border
 
   def all_free(places: np.ndarray, around: np.ndarray) -> np.ndarray:
@@ -202,6 +209,12 @@ def _free_places(splats: Splats, floor_z: float) -> tuple[np.ndarray, np.ndarray
     clear[:, i] = all_free(places, ahead @ np.array([[c, s], [-s, c]]))
   enough = clear.sum(1) >= _FEWEST_HEADINGS
   return places[enough], clear[enough]
+
+
+def _without_specks(free: np.ndarray) -> np.ndarray:
+  islands, _ = ndimage.label(~free, np.ones((3, 3)))
+  small = np.bincount(islands.ravel()) <= _SPECK_CELLS
+  return free | small[islands]
 
 
 def _coverage(
