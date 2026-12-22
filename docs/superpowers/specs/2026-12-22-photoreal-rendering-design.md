@@ -242,13 +242,13 @@ Automatic tests use a small splat room generated in code, so they need no downlo
 
 | Room | Splats | PSNR | Worst view | Pixels off by more than 40 of 255 |
 |---|---|---|---|---|
-| Google's Mip-NeRF 360 room | 1.6 M | 31.2 dB | 27.3 dB | 0.9% |
+| Google's Mip-NeRF 360 room | 1.6 M | 33.1 dB | 28.7 dB | 0.5% |
 | SuperSplat living room with kitchen (computer-made) | 3.8 M | 31.3 dB | 29.0 dB | 0.4% |
-| SuperSplat house, living room | 7.7 M | 35.3 dB | 26.3 dB | 0.2% |
+| SuperSplat house, living room | 7.7 M | 35.5 dB | 26.7 dB | 0.2% |
 | SuperSplat house, kitchen | 7.9 M | 37.5 dB | 29.2 dB | 0.1% |
 
-Two rooms pass the 32 dB mark and two miss it by less than 1 dB. For comparison, a camera
-exactly on a panorama of Google's room gets 34.7 dB. What is left is a rough rim, one pixel
+Three rooms pass the 32 dB mark; the computer-made one misses it by 0.7 dB. For comparison, a
+camera exactly on a panorama of Google's room got 34.7 dB in an earlier version. What is left is a rough rim, one pixel
 wide, around thin things such as leaves and chair legs. With the first lookup, eight
 panoramas per spot gained 0.5 dB and panoramas farther apart nothing.
 
@@ -258,12 +258,12 @@ Whole images at 512 environments, 4 rays per pixel, 128 places:
 |---|---|---|
 | Laptop, first lookup | 11,669 | 2.8 GB |
 | kirby, first lookup, 1 ray per pixel into the room | 100,195 | 3.3 GB |
-| Laptop, present lookup | 2,040 | 5.1 GB |
+| Laptop, present lookup | 2,079 | 5.1 GB |
 
-The room alone went from 90,452 to 2,364 images/s on the laptop, 38 times slower, because it
-walks along the rays, and is now 86% of the frame. That is the price of whole table legs. It
+The room alone went from 90,452 to 2,399 images/s on the laptop, 38 times slower, because it
+walks along the rays, and is now 87% of the frame. That is the price of whole table legs. It
 has not been timed on kirby, which has to happen before a training run is planned. Robot,
-table and objects alone take 14,920 images/s on the laptop.
+table and objects alone take 15,607 images/s on the laptop.
 
 ## Order of work
 

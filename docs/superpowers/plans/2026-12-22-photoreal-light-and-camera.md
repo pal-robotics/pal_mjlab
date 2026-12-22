@@ -20,7 +20,7 @@
 
 All of part 1's, and:
 
-- Run at 512 environments, 212×120, 4 rays per pixel. Measure images/s and GPU memory after every task with `bench.py` on the laptop, and once on kirby at the end. At most 6 GB; part 1 ends at 5.1 GB and 2,040 images/s on the laptop with 128 places. The 900 MB left are shared out as: linear image 160 MB (Task 3), shadows 300 MB (Task 3), camera 200 MB (Task 5). If a task needs more, hold 96 places instead of 128, which frees 1 GB, and say so. Speed is reported, never a reason to drop an effect.
+- Run at 512 environments, 212×120, 4 rays per pixel. Measure images/s and GPU memory after every task with `bench.py` on the laptop, and once on kirby at the end. At most 6 GB; part 1 ends at 5.1 GB and 2,079 images/s on the laptop with 128 places. The 900 MB left are shared out as: linear image 160 MB (Task 3), shadows 300 MB (Task 3), camera 200 MB (Task 5). If a task needs more, hold 96 places instead of 128, which frees 1 GB, and say so. Speed is reported, never a reason to drop an effect.
 - Every random range lives in one dataclass, `PhotorealRanges`. A range of zero width switches its effect off, and with all of them at zero the images equal the unrandomised ones exactly.
 - Textures are CC0 only, kept out of git in a folder of their own with their source. **Downloading them needs Oscar's yes with names and sizes.** Until then Task 4 uses textures generated in code.
 - Values about the real camera marked *published* are replaced by measured ones when Oscar's D435i frames arrive.
