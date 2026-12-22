@@ -75,6 +75,7 @@ def _draw(pool, pack, spot, position, rotation, yaw, origin, foreground=None, **
     foreground or _empty(count),
     kwargs.pop("active", wp.ones(count, dtype=wp.int32, device=DEVICE)),
     out,
+    **kwargs,
   )
   images = out.numpy().view(np.uint8).reshape(count, HEIGHT, WIDTH, 4)
   return images[..., :3].copy()
@@ -91,6 +92,17 @@ def test_close_to_the_real_splats(pool, pack) -> None:
   reference, _ = draw_splats(make_room(), position, rotation, FOVY, WIDTH, HEIGHT)
 
   assert psnr(images, reference) > 31.5  # 32.2 while planning
+
+
+@needs_gpu
+def test_more_rays_come_closer_to_the_splats(pool, pack) -> None:
+  spot, still = np.arange(16) % pool.num_spots, np.zeros(16)
+  position, rotation = random_views(pack, spot, np.random.default_rng(2))
+  reference, _ = draw_splats(make_room(), position, rotation, FOVY, WIDTH, HEIGHT)
+  views = (pool, pack, spot, position, rotation, still, np.zeros((16, 3)))
+  one, four = (psnr(_draw(*views, samples=n), reference) for n in (1, 2))
+
+  assert four > one + 0.3
 
 
 @needs_gpu
