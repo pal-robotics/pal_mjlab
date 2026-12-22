@@ -12,7 +12,7 @@ pytest.importorskip("mujoco_warp", minversion="4.2")
 
 from mjlab.entity import EntityCfg
 from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
-from mjlab.envs.mdp.events import reset_scene_to_default
+from mjlab.envs.mdp.events import reset_root_state_uniform, reset_scene_to_default
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.scene import SceneCfg
@@ -77,7 +77,12 @@ def _ball_spec() -> mujoco.MjSpec:
 
 
 def _make_env(
-  folder: Path, num_envs: int, foreground=NoForeground, ball=False, room=True
+  folder: Path,
+  num_envs: int,
+  foreground=NoForeground,
+  ball=False,
+  room=True,
+  turned=False,
 ):
   """A head that floats at camera height, 50 Hz control over 200 Hz physics."""
   entities = {
@@ -119,6 +124,13 @@ def _make_env(
   )
   if not room:
     del cfg.events["room"]
+  if turned:  # after the room was chosen, as another task may do it
+    anywhere = {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (-np.pi, np.pi)}
+    cfg.events["turn"] = EventTermCfg(
+      func=reset_root_state_uniform,
+      mode="reset",
+      params={"pose_range": anywhere, "velocity_range": {}},
+    )
   return ManagerBasedRlEnv(cfg=cfg, device=DEVICE)
 
 
@@ -208,29 +220,28 @@ def test_field_of_view_changed_after_the_first_image(folder) -> None:
   assert _changed(before, _step(env)) == [False, True]
 
 
-def test_headings_are_clear(folder) -> None:
-  env = _make_env(folder, 200)
+@pytest.mark.parametrize("turned", [False, True])
+def test_camera_stands_on_its_spot_and_looks_where_it_is_clear(folder, turned) -> None:
+  env = _make_env(folder, 100, turned=turned)
   camera = env.scene["camera"]
-  spots = []
-  for _ in range(5):
-    randomize_room(env, None, "camera")
+  spots, offsets = [], []
+  for _ in range(3):
+    env.reset()
     spot = wp.to_torch(camera.rooms.spot).long()
-    turns = wp.to_torch(camera.rooms.yaw) * HEADINGS / (2 * torch.pi)
-    assert camera.pool.clear_headings[spot, turns.round().long() % HEADINGS].all()
+    pose = env.sim.data.cam_xpos[:, camera.camera_id]
+    ahead = -env.sim.data.cam_xmat[:, camera.camera_id, :, 2]
+    in_world = torch.atan2(ahead[:, 1], ahead[:, 0])
+    heading = (in_world + wp.to_torch(camera.rooms.yaw)) * HEADINGS / (2 * torch.pi)
+    place = pose - wp.to_torch(camera.rooms.origin)
+
+    assert camera.pool.clear_headings[spot, heading.round().long() % HEADINGS].all()
+    assert place[:, :2].abs().max() < 1e-3
+    assert place[:, 2].cpu().numpy() == pytest.approx(HEAD[2], abs=1e-3)
     spots.append(spot.clone())
+    offsets.append((heading - heading.round()).abs())
   assert torch.cat(spots).unique().tolist() == [0, 1, 2, 3]
-  assert (turns - turns.round()).abs().max() > 0.3  # not only the 24 headings
-
-
-def test_camera_stands_on_its_spot(folder) -> None:
-  env = _make_env(folder, 3)
-  env.reset()
-  camera = env.scene["camera"]
-  place = env.sim.data.cam_xpos[:, camera.camera_id] - wp.to_torch(camera.rooms.origin)
-
+  assert torch.cat(offsets).max() > 0.3  # not only the 24 headings
   assert env.scene.env_origins.abs().max() > 5
-  assert place[:, :2].abs().max() < 1e-3
-  assert place[:, 2].cpu().numpy() == pytest.approx(HEAD[2], abs=1e-3)
 
 
 def test_light_and_room_turn_together(tmp_path) -> None:

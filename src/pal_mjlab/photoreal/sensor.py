@@ -75,8 +75,6 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self._data: mjwarp.Data = getattr(data, "struct", data)
     self._device = device
     self.camera_id = mj_model.camera(mount.name).id
-    under_camera = _under_camera(mj_model, self.camera_id)
-    self._under_camera = torch.tensor(under_camera, device=device)
 
     num_envs = self._data.nworld
     self.pool = RoomPool(self.cfg.packs, self.cfg.num_spots, device)
@@ -87,6 +85,10 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     # Seconds since the last image. Environments start, and restart, without one.
     self._age = torch.full((num_envs,), torch.inf, device=device)
     self._drawn = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    # What `place` asked for, until the next image shows where the robot really is.
+    self._heading = torch.zeros(num_envs, device=device)
+    self._floor = torch.zeros(num_envs, device=device)
+    self._to_place = torch.zeros(num_envs, dtype=torch.bool, device=device)
     self._half_step = 0.5 * mj_model.opt.timestep
     self._started = False
 
@@ -110,21 +112,20 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self,
     env_ids: torch.Tensor,
     spot: torch.Tensor,
-    yaw: torch.Tensor,
+    heading: torch.Tensor,
     env_origins: torch.Tensor | None = None,
   ) -> None:
-    """Stand environments on a spot, their +x along the heading `yaw` of the room.
+    """Stand environments on a spot, with the camera looking along a heading of the room.
 
-    `env_origins` (num_envs, 3) may be left out when they are where they were.
+    It happens at their next image. The pose that the robot has by then is the one that
+    counts, however a reset has moved and turned it. `env_origins` (num_envs, 3) give the
+    height of the floor, and may be left out where it is 0 or has not changed.
     """
     wp.to_torch(self.rooms.spot)[env_ids] = spot.to(torch.int32)
-    wp.to_torch(self.rooms.yaw)[env_ids] = yaw.to(torch.float32)
+    self._heading[env_ids] = heading.to(torch.float32)
     if env_origins is not None:
-      wp.to_torch(self.rooms.origin)[env_ids] = (
-        env_origins[env_ids] + self._under_camera
-      )
-    if self._foreground is not None:
-      self._light(env_ids)
+      self._floor[env_ids] = env_origins[env_ids, 2]
+    self._to_place[env_ids] = True
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)
@@ -149,6 +150,7 @@ class PhotorealCamera(Sensor[PhotorealImages]):
           f"camera '{self.cfg.name}' has environments without a room: "
           "add randomize_room to the reset events"
         )
+      self._place_now(torch.nonzero(due & self._to_place).flatten())
       wp.to_torch(self._active)[:] = due.to(torch.int32)
       self.foreground.draw(self._active)
       draw_room(
@@ -165,6 +167,21 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     height, width = self._images.shape[1:]
     channels = wp.to_torch(self._images).view(torch.uint8)
     return PhotorealImages(rgb=channels.view(-1, height, width, 4)[..., :3])
+
+  def _place_now(self, env_ids: torch.Tensor) -> None:
+    if len(env_ids) == 0:
+      return
+    position = wp.to_torch(self._data.cam_xpos)[env_ids, self.camera_id]
+    # From the right-hand side, which is level even if the camera looks straight down.
+    right = wp.to_torch(self._data.cam_xmat)[env_ids, self.camera_id, :, 0]
+    looks = torch.atan2(right[:, 0], -right[:, 1])
+    wp.to_torch(self.rooms.yaw)[env_ids] = self._heading[env_ids] - looks
+    wp.to_torch(self.rooms.origin)[env_ids] = torch.cat(
+      [position[:, :2], self._floor[env_ids, None]], 1
+    )
+    self._to_place[env_ids] = False
+    if self._foreground is not None:
+      self._light(env_ids)
 
   def _light(self, env_ids: torch.Tensor) -> None:
     """Light the simulation with the room.
@@ -192,13 +209,3 @@ def randomize_room(
   heading = torch.multinomial(clear[spot].float(), 1).flatten()
   turn = heading + torch.rand(len(env_ids), device=env.device) - 0.5
   camera.place(env_ids, spot, turn * 2 * np.pi / HEADINGS, env.scene.env_origins)
-
-
-def _under_camera(mj_model: mujoco.MjModel, camera_id: int) -> np.ndarray:
-  """The floor under the camera in the default pose, from the environment's origin."""
-  data = mujoco.MjData(mj_model)
-  if mj_model.nkey > 0:  # mjlab keeps the entities' initial states here
-    mujoco.mj_resetDataKeyframe(mj_model, data, 0)
-  mujoco.mj_forward(mj_model, data)
-  x, y, _ = data.cam_xpos[camera_id]
-  return np.array([x, y, 0.0], np.float32)
