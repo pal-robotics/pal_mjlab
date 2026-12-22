@@ -28,7 +28,7 @@ class PhotorealCameraCfg(SensorCfg):
   packs: tuple[str, ...] = ()
   """Folders of scene packs."""
   num_spots: int = 128
-  """Most places to hold in GPU memory, 15 MB each."""
+  """Most places to hold in GPU memory, 33 MB each."""
   period: float = 0.04
   """Seconds between images; 0 draws at every step."""
   foreground: "Callable[..., Foreground] | None" = None

@@ -11,7 +11,7 @@ from pal_mjlab.photoreal.bake import Probes, bake_probes, draw_splats
 from pal_mjlab.photoreal.cubemap import FACE_AXES, face_directions, face_tangent
 from pal_mjlab.photoreal.splats import Splats, lies_flat
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 HEADINGS = 24
 """One every 15 degrees, the first along +x, counter-clockwise."""
 PROBE_OFFSETS = (

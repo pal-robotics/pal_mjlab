@@ -7,7 +7,7 @@ wide and a lookup between pixels has no seam.
 import numpy as np
 import warp as wp
 
-FACE_PIXELS = 320
+FACE_PIXELS = 480
 
 FACE_AXES = np.array(
   # right, up, back

@@ -94,6 +94,24 @@ def test_close_to_the_real_splats(pool, pack) -> None:
 
 
 @needs_gpu
+def test_what_the_nearest_panoramas_miss_comes_from_the_others(folder, pack) -> None:
+  # The camera stands between the first and the third panorama. Both see only a void.
+  pool = RoomPool([folder], num_spots=1, device=DEVICE)
+  distance, colour = pool.panoramas.distance.numpy(), pool.panoramas.colour.numpy()
+  distance[[0, 2]], colour[[0, 2]] = 0, 0xFF00FF
+  pool.panoramas.distance.assign(distance)
+  pool.panoramas.colour.assign(colour)
+  spot, still = np.zeros(8, int), np.zeros(8)
+  _, rotation = random_views(pack, spot, np.random.default_rng(3))
+  position = np.tile(pack.probes.position[[0, 2]].mean(0) + [0.05, 0, 0], (8, 1))
+  images = _draw(pool, pack, spot, position, rotation, still, np.zeros((8, 3)))
+  reference, _ = draw_splats(make_room(), position, rotation, FOVY, WIDTH, HEIGHT)
+
+  right = np.abs(images.astype(int) - reference).max(-1) < 40
+  assert right.mean() > 0.97  # the rest is hidden from the other two as well
+
+
+@needs_gpu
 def test_same_room_far_from_the_origin(pool, pack) -> None:
   spot = np.zeros(4, int)
   position, rotation = random_views(pack, spot, np.random.default_rng(2))

@@ -42,6 +42,7 @@ def bake_probes(splats: Splats, positions: np.ndarray) -> Probes:
     2 * np.degrees(np.arctan(face_tangent(n))),
     n,
     n,
+    samples=2,
   )
   return Probes(
     position=np.asarray(positions, np.float32),
