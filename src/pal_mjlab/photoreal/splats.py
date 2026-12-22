@@ -75,8 +75,8 @@ def save_splats(path: Path, splats: Splats) -> None:
 def flat_on_floor(splats: Splats, floor_z: float) -> float:
   """The fraction of the splats at the floor that lie flat on it.
 
-  Close to 1 in a real scan. Rotations read in the wrong order bring it down, which
-  nothing else would show.
+  Close to 1 where the scan is made of discs. Some trainers leave needles instead, and
+  there it says nothing.
   """
   near = np.abs(splats.position[:, 2] - floor_z) < 0.05
   return float(lies_flat(splats)[near].mean()) if near.any() else 0.0

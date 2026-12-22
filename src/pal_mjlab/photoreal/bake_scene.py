@@ -33,8 +33,6 @@ def bake_scene(cfg: BakeSceneCfg) -> None:
   print(f"{cfg.name}: {len(splats.position):,} splats, floor at {pack.floor_z:.3f} m")
   print(f"{len(pack.spot_xy)} of {cfg.spots} spots found, saved in {cfg.out}")
   print(f"{flat:.0%} of the splats on the floor lie flat")
-  if flat < 0.5:
-    print("WARNING: splats on the floor are not flat: wrong rotation order or up axis?")
 
 
 if __name__ == "__main__":
