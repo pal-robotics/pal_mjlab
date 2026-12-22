@@ -40,10 +40,10 @@ Blending was measured with 6 steps; without blending, 4 and 6 steps give the sam
 - All new code is in `src/pal_mjlab/photoreal/`. Nothing outside that folder imports it, and the registered tasks and their robots do not change.
 - No forks and no patches of mjlab, mujoco_warp or raywarp.
 - Colour is linear in every GPU interface and 8-bit sRGB in files and final images. Distances are metres along the ray. Rooms are z-up, in metres.
-- Images are 212×120, field of view 42.5° vertical. A new image every 0.04 s (25 Hz) at 50 Hz control. Panorama faces are 320 pixels. 128 spots of 4 panoramas on the GPU.
+- Images are 212×120, field of view 42.5° vertical. A new image every 0.04 s (25 Hz) at 50 Hz control. Panorama faces are 480 pixels (320 until Task 7). 128 spots of 4 panoramas on the GPU.
 - Realism before speed (Oscar, 2026-12-22): at least 4 rays per pixel. Speed on kirby is measured at 512 environments, the number Oscar expects to train with, and reported; it is not a pass mark; at most 6 GB of GPU memory.
 - kirby only through `tsp`, with plain commands. Pushing the branch, and installing or downloading anything, needs Oscar's yes each time.
-- InteriorGS may be used for now, because this project is non-commercial (Oscar, 2026-12-22). Scenes stay easy to swap: his own scans replace it later. The dataset is never redistributed.
+- Scans are public ones under CC BY 4.0 (Oscar, 2026-12-22), credited in each pack; InteriorGS only if PAL agrees to its terms. Scenes stay easy to swap: his own scans replace them later.
 - Two-space indent, `ruff format` and `ruff check` clean. Test modules start with `pytest.importorskip("mujoco_warp", minversion="4.2")`.
 - Test command, referred to as `TEST <file>`: `timeout 58 $PY -m pytest -q -p no:cacheprovider tests/<file>`. Warp's first compile of a kernel can take longer; run it once without the limit.
 - One commit per task, short imperative subject, 1–3 line body, trailer `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
@@ -476,9 +476,11 @@ def test_light_and_room_turn_together():           # raywarp; matt ball, yaw 0 a
 
 **Files:** Modify the spec (measured tables), `src/pal_mjlab/photoreal/bake.py` only if a mark is missed.
 
-- [ ] **Step 1: Get at least three scans Oscar has cleared**: InteriorGS for now, our own rooms exported as standard splat PLY once Oscar has scanned them. Record source and licence in each pack.
-- [ ] **Step 2: Bake them and run `report.py` on each.** `flat_on_floor` must be above 0.5. Pass: at least 32 dB, and no ghost edge wider than 2 pixels in the sheet.
-- [ ] **Step 3: If it falls short**, first clean the panoramas' edges in `bake_probes`: a pixel whose nine samples differ in distance by more than 5% takes colour and distance from the farther group only. Then try probes farther apart (±0.2 m, ±0.1 m). Not more probes or more pixels: neither helped while planning. Report each attempt's numbers.
-- [ ] **Step 4: Measure on kirby** with one `tsp` job of `bench.py` at 512 environments (after Oscar's yes to push). Report whole images/s, and what the room adds. Pass: at most 6 GB.
-- [ ] **Step 5: Put the numbers in the spec**, replacing the synthetic ones, and send Oscar the contact sheets and a grid of 16 environments.
-- [ ] **Step 6: Commit** "Measure the baked rooms on real scans".
+- [x] **Step 1: Get at least three scans Oscar has cleared**: public ones under CC BY 4.0 for now, our own rooms exported as standard splat PLY once Oscar has scanned them. Stand them upright, in metres, with `level_scan`. Record source and licence in each pack.
+- [x] **Step 2: Bake them and run `report.py` on each.** `flat_on_floor` must be above 0.5. Pass: at least 32 dB, and no ghost edge wider than 2 pixels in the sheet.
+- [x] **Step 3: If it falls short**, first clean the panoramas' edges in `bake_probes`: a pixel whose nine samples differ in distance by more than 5% takes colour and distance from the farther group only. Then try probes farther apart (±0.2 m, ±0.1 m). Not more probes or more pixels: neither helped while planning. Report each attempt's numbers.
+- [x] **Step 4: Measure on kirby** with one `tsp` job of `bench.py` at 512 environments (after Oscar's yes to push). Report whole images/s, and what the room adds. Pass: at most 6 GB.
+- [x] **Step 5: Put the numbers in the spec**, replacing the synthetic ones, and send Oscar the contact sheets and a grid of 16 environments.
+- [x] **Step 6: Commit** "Measure the baked rooms on real scans".
+
+**What came out differently.** Real scans needed more than this task foresaw: `level_scan`, a floor finder that is not fooled by reflections, distances for dark surfaces, and above all another lookup. The one planned here ate table corners and chair legs, which no made-up room had shown. The results are in the design under "Measured on real scans". Kirby was measured with the first lookup only.

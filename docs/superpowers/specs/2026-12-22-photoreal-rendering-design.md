@@ -1,7 +1,8 @@
 # Photoreal camera images for Kangaroo manipulation: design
 
 Status: approved 2026-12-22, and changed the same day: quality now comes before speed (goals
-3 and 4). The numbers marked "measured" come from a throwaway spike.
+3 and 4). Steps 1 to 3 of the order of work are built and measured on real scans. The tables
+under "Approaches considered" come from a throwaway spike and made-up rooms.
 
 ## Why
 
@@ -31,8 +32,7 @@ used the same kind of camera as ours, at 108×192.
 4. **Images that transfer, then speed.** Where the two conflict, realism wins: shadows,
    reflections and materials are not cut to reach a number of images per second. Speed is
    measured on kirby at 512 environments after each step. At most 6 GB of GPU memory.
-5. **Scenes are data.** Moving from InteriorGS to our internal scans changes a folder, not
-   code.
+5. **Scenes are data.** Moving from public scans to our own changes a folder, not code.
 6. **No forks.** Unmodified mjlab and mujoco_warp 4.2, from `pal_mjlab`.
 
 ## Not now
@@ -67,10 +67,11 @@ used the same kind of camera as ours, at 108×192.
   laptop RTX 5060, 8 GB.
 - The camera is where the URDF puts it: 0.42 m above the waist, 30° down. The torso shell in
   the model now has the matching recess.
-- InteriorGS allows only non-commercial research and education, forbids redistribution, and
-  binds the employer of whoever accepts, who states that they may sign for it (terms 1, 2 and
-  7). Oscar allowed it on 2026-12-22 while the project is non-commercial. His own scans
-  replace it later; policies trained on it stay in research.
+- Only scans that a company may use. InteriorGS is out unless PAL agrees to its terms:
+  non-commercial use only, no redistribution, and they bind the employer of whoever accepts
+  (terms 1, 2 and 7). The work uses public scans under CC BY 4.0, which asks for credit, a
+  link to the licence and a note of what was changed. Each pack carries its source and
+  licence. Oscar's own scans come later.
 
 ## Approaches considered
 
@@ -96,7 +97,8 @@ So the baked room adds 34% to the frame time at 512 environments and 15% at 1024
 
 Baked against native, on the background pixels: 34.1 dB with the base within ±5 cm of the
 bake point, 32.7 dB within ±15 cm, 30.0 dB within ±30 cm. The visible error is a ghost edge
-beside nearby furniture. These rooms were synthetic; real scans are still to be measured.
+beside nearby furniture. These rooms were synthetic; for real scans see "Measured on real
+scans".
 
 Measured again while planning, over the whole supported range at 212×120: 28.3 dB with one
 panorama, 32.2 dB with four and the two-panorama lookup described below. Eight panoramas, or
@@ -126,10 +128,10 @@ A scene pack is a folder made from one scan. It is all that training reads.
 - **Lighting**: for each spot, the diffuse light and the blurred reflections computed from
   the panorama, and the direction, colour and strength of its main light.
 
-Baking renders at high resolution with mujoco_warp's native splats, and shrinks to 320 pixels
+Baking renders at high resolution with mujoco_warp's native splats, and shrinks to 480 pixels
 per cube face with proper filtering. That matches the camera's own detail at training size
-(about 2.7 pixels per degree in the centre of either). A probe is then about 3.7 MB, so 128
-spots with 4 probes take about 1.9 GB on the GPU.
+(about 2.7 pixels per degree in the centre of its image, 4 in the panorama's). A probe is then
+about 8.3 MB, so 128 spots with 4 probes take about 4.2 GB on the GPU.
 When there are more scans than fit, a background thread swaps part of the pool between
 training iterations.
 
@@ -141,21 +143,28 @@ and lamps; training randomises that factor.
 A reader turns scan files into splats. It reads the standard PLY that splat trainers export,
 which is what our own scans will be, and the compressed PLY of InteriorGS.
 
+Scans come at any size and angle. `level_scan` stands them upright with the floor at zero and
+brings them to metres, from the up direction and the size of something known, such as a door.
+It can also cut one room out of a large scan.
+
 ### 2. The room behind the robot
 
 For each pixel where no simulated object was hit, a Warp kernel finds where the ray meets the
-room, using the stored distances, and returns that colour. It checks the two nearest probes
-and prefers the one whose distance agrees with the ray; where one is blocked by furniture, the
-other usually sees past it. This is what should remove most of the ghost edges.
+room, using the stored distances, and returns that colour. It walks from the camera outwards
+to the first surface, in each of the spot's four probes: a search that jumps to any surface
+that agrees settles on the wall behind a table leg. Where one probe is blocked by furniture,
+another usually sees past it, and a point that two of them see through is not a surface but
+a flaw of the scan. The walk is done once per pixel; four rays per pixel start from what it
+and its neighbours found.
 
 The robot's own shadow on the scanned floor is added by darkening the floor where the main
 light is blocked.
 
 First supported range: the camera within ±30 cm of its spot sideways and ±15 cm in height, to
-cover squatting and leaning, at any heading. Turning costs nothing, only moving does. If real
-scans miss the quality mark, we clean the panoramas where an edge mixes two objects, then place
-the probes farther apart; the range and the mark stay. More probes on the same spot do not
-help. Walking further needs more spots, not another method.
+cover squatting and leaning, at any heading. Turning costs nothing, only moving does. Walking
+further needs more spots, not another method.
+
+Parts that a scan lacks, often the ceiling, light the robot like the rest of the room.
 
 ### 3. The foreground
 
@@ -225,6 +234,33 @@ range in one config, and each can be switched off, so that we can measure what i
 
 Automatic tests use a small splat room generated in code, so they need no download.
 
+### Measured on real scans
+
+2026-12-22, 32 views per room over the whole supported range, against native splats:
+
+| Room | Splats | PSNR | Worst view | Pixels off by more than 40 of 255 |
+|---|---|---|---|---|
+| Google's Mip-NeRF 360 room | 1.6 M | 31.4 dB | 27.2 dB | 0.9% |
+| SuperSplat living room with kitchen (computer-made) | 3.8 M | 31.1 dB | 28.8 dB | 0.5% |
+| SuperSplat house, living room | 7.7 M | 35.2 dB | 26.4 dB | 0.2% |
+| SuperSplat house, kitchen | 7.9 M | 37.2 dB | 29.0 dB | 0.1% |
+
+Two rooms pass the 32 dB mark and two miss it by less than 1 dB. For comparison, a camera
+exactly on a panorama of Google's room gets 34.7 dB. What is left is a rough rim, one pixel
+wide, around thin things such as leaves and chair legs. With the first lookup, eight
+panoramas per spot gained 0.5 dB and panoramas farther apart nothing.
+
+Whole images at 512 environments, 4 rays per pixel, 128 places:
+
+| | Images/s | GPU memory |
+|---|---|---|
+| Laptop, first lookup | 11,669 | 2.8 GB |
+| kirby, first lookup, 1 ray per pixel into the room | 100,195 | 3.3 GB |
+| Laptop, present lookup | 2,486 | 5.1 GB |
+
+The present lookup is slower because it walks along the rays. It has not been timed on kirby.
+Robot, table and objects alone take 15,349 images/s on the laptop.
+
 ## Order of work
 
 1. The foreground trial: `raywarp` or our own kernel.
@@ -245,20 +281,20 @@ Each step ends with images to look at and numbers. The first pixel policy is the
   streaming mode noted. Without them the camera model uses published values and that test
   cannot run. Steps 1 to 4 do not wait for them.
 - **Scans of our own rooms**, three or more, when he is in the office. Until then the work runs
-  on InteriorGS and generated rooms.
+  on public scans under CC BY 4.0 and on generated rooms.
 - A yes to installing `raywarp` in a separate throwaway environment, for step 1.
 
 ## Decided by Oscar
 
 Policies must work anywhere; MuJoCo 4.2 only; baked splats + PBR; upper torso D435i first;
-InteriorGS for testing, then an internal dataset; current torso shell; real moving grippers
+open scans for testing, then an internal dataset; current torso shell; real moving grippers
 with their impedance control; a supermimic policy as the likely whole-body controller, and
 images that transfer before images per second; about 512 environments, one policy per task,
 picking up a box first.
 
 ## Decided in this document
 
-Training size 212×120 at 25 Hz; at least 4 rays per pixel; 6 GB; 320-pixel cube faces, 4
+Training size 212×120 at 25 Hz; at least 4 rays per pixel; 6 GB; 480-pixel cube faces, 4
 probes per spot; the ±30 cm and ±15 cm range; `raywarp` first with a fallback; the pass marks
 above; `pal_mjlab`'s own lock stays where it is; packs are kept out of git.
 
