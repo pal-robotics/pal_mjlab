@@ -1,7 +1,5 @@
 """Panoramas baked from a room whose walls are known."""
 
-from dataclasses import fields
-
 import numpy as np
 import pytest
 import warp as wp
@@ -17,8 +15,7 @@ from pal_mjlab.photoreal.cubemap import (
   linear_to_srgb,
   srgb_to_linear,
 )
-from pal_mjlab.photoreal.splats import Splats
-from photoreal_rooms import ROOM_CENTRE, ROOM_HALF, make_room
+from photoreal_rooms import ROOM_CENTRE, ROOM_HALF, keep, make_room
 
 needs_gpu = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
 
@@ -36,10 +33,6 @@ def _pixels(directions: np.ndarray, n: int) -> np.ndarray:
   pixels = wp.zeros(flat.shape, dtype=wp.vec3, device="cpu")
   wp.launch(_find_pixel, flat.shape, [flat, n], [pixels], device="cpu")
   return pixels.numpy().reshape(directions.shape)
-
-
-def _keep(splats: Splats, mask: np.ndarray) -> Splats:
-  return Splats(*(getattr(splats, field.name)[mask] for field in fields(splats)))
 
 
 def test_directions_and_pixels_agree() -> None:
@@ -143,7 +136,7 @@ def test_distances_are_the_walls() -> None:
 @needs_gpu
 def test_holes_are_marked() -> None:
   room = make_room(furniture=False)
-  open_room = _keep(room, room.position[:, 2] < 2.95)
+  open_room = keep(room, room.position[:, 2] < 2.95)
   distance = bake_probes(open_room, _EYE[None]).distance[0]
 
   assert (distance[4, 60:-60, 60:-60] == 0).mean() > 0.95  # up

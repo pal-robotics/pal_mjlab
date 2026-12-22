@@ -59,15 +59,16 @@ def flat_on_floor(splats: Splats, floor_z: float) -> float:
   nothing else would show.
   """
   near = np.abs(splats.position[:, 2] - floor_z) < 0.05
-  if not near.any():
-    return 0.0
-  w, x, y, z = splats.rotation[near].T
+  return float(lies_flat(splats)[near].mean()) if near.any() else 0.0
+
+
+def lies_flat(splats: Splats) -> np.ndarray:
+  """bool (n,): whether a splat's thinnest axis is within 20 degrees of vertical."""
+  w, x, y, z = splats.rotation.T
   # How far up each of the splat's own axes points.
   up = np.stack([2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], 1)
-  thinnest = splats.scale[near].argmin(1)
-  return float(
-    (np.abs(up[np.arange(len(up)), thinnest]) > np.cos(np.radians(20))).mean()
-  )
+  thinnest = splats.scale.argmin(1)
+  return np.abs(up[np.arange(len(up)), thinnest]) > np.cos(np.radians(20))
 
 
 def _read_ply(content: bytes) -> dict[str, np.ndarray]:

@@ -1,5 +1,7 @@
 """A furnished room made of Gaussian splats, for the tests of the baked rooms."""
 
+from dataclasses import fields
+
 import numpy as np
 from pal_mjlab.photoreal.splats import Splats
 
@@ -43,6 +45,15 @@ def _wall_colours(rng: np.random.Generator, position: np.ndarray) -> np.ndarray:
   window = (x > ROOM_HALF[0] - 0.05) & (np.abs(y - 0.5) < 0.6) & (np.abs(z - 1.6) < 0.5)
   colour[window] = 0.98
   return colour
+
+
+def keep(splats: Splats, mask: np.ndarray) -> Splats:
+  return Splats(*(getattr(splats, field.name)[mask] for field in fields(splats)))
+
+
+def join(*parts: Splats) -> Splats:
+  names = [field.name for field in fields(Splats)]
+  return Splats(*(np.concatenate([getattr(p, n) for p in parts]) for n in names))
 
 
 def make_room(seed: int = 3, furniture: bool = True) -> Splats:
