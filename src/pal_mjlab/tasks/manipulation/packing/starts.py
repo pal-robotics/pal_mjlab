@@ -10,6 +10,13 @@ from mjlab.managers.event_manager import recompute_groups
 
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import GripperActuator
 from pal_mjlab.tasks.manipulation.mdp.actions import ResumableAction
+from pal_mjlab.tasks.manipulation.packing.progress import (
+  box_lost,
+  done,
+  fallen,
+  touched,
+  way_in,
+)
 from pal_mjlab.tasks.manipulation.packing.scene import (
   CRATE_ENTITIES,
   SCENE_FIELDS,
@@ -18,6 +25,7 @@ from pal_mjlab.tasks.manipulation.packing.scene import (
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
+  from mjlab.managers.event_manager import EventTermCfg
 
 KINDS = (
   "real",
@@ -29,6 +37,9 @@ KINDS = (
   "own_over",
 )
 """The real start, those of the library of grasps, and moments of the policy's own."""
+
+OVER_CRATE = 0.15
+"""Metres of `way_in`. A box with less left to go counts as over the crate."""
 
 
 class StartStates:
@@ -203,3 +214,77 @@ class RecentSuccess:
     known = torch.tensor(self._count, device=self._last.device)
     known = known.clamp(max=self._last.shape[1])
     return torch.where(known > 0, self._last.sum(1) / known.clamp(min=1), 0.5)
+
+
+class StartSampler:
+  """Reset event after `arrange`: some robots start at a stored state instead.
+
+  Parameters: `library`, the file of a `StartStates`; `own`, how many of the policy's own
+  moments are kept, which takes `keep_moments` as a step event; and `success`, the
+  termination that ends the episodes that succeed.
+  """
+
+  model_fields = SCENE_FIELDS
+
+  def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv) -> None:
+    library = StartStates.load(Path(cfg.params["library"]), env.device)
+    own = cfg.params.get("own", 4096)
+    room = {k: v.new_zeros((own, *v.shape[1:])) for k, v in library.values.items()}
+    self.states = StartStates.join([library, StartStates(room)])
+    """The library, and behind it the own moments. Rows that are still free have kind 0."""
+    self.success = RecentSuccess(500, env.device)
+    self.kind = torch.full((env.num_envs,), -1, device=env.device)
+    """How the running episode of each robot started, a number of `KINDS`."""
+    self._first_own, self._own, self._kept = len(library), own, 0
+    self._moment = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    library: str,
+    own: int = 4096,
+    success: str = "packed",
+  ) -> None:
+    del library, own
+    ended = env_ids[env.termination_manager.dones[env_ids]]
+    self.success.add(self.kind[ended], env.termination_manager.get_term(success)[ended])
+
+    stored = torch.bincount(self.states.kind, minlength=len(KINDS))
+    succeeded = self.success.mean()
+    shares = shares_of_kinds(succeeded, stored > 0)
+    kind = torch.multinomial(shares, len(env_ids), replacement=True)
+    self.kind[env_ids] = kind
+    # Sorted by kind, the rows of each are in one piece.
+    first, order = stored.cumsum(0) - stored, self.states.kind.argsort()
+    places = (
+      first[kind] + (torch.rand(len(kind), device=env.device) * stored[kind]).long()
+    )
+    elsewhere = kind > 0
+    self.states.apply(env, env_ids[elsewhere], order[places[elsewhere]])
+
+    last = env.max_episode_length + 1
+    self._moment[env_ids] = torch.randint(1, last, (len(env_ids),), device=env.device)
+    log = env.extras["log"]
+    for number, name in enumerate(KINDS):
+      log[f"Starts/success_{name}"] = succeeded[number]
+      log[f"Starts/share_{name}"] = shares[number]
+
+  def keep(self, env: ManagerBasedRlEnv) -> None:
+    """Store the robots that are at their moment, one at random in each episode, unless
+    they have failed or are done. The newest replace the oldest."""
+    due = env.episode_length_buf == self._moment
+    good = due & ~fallen(env) & ~box_lost(env) & ~done(env)
+    env_ids = good.nonzero()[-self._own :, 0]
+    held = torch.where(touched(env), KINDS.index("own_held"), KINDS.index("own_loose"))
+    kind = torch.where(way_in(env) < OVER_CRATE, KINDS.index("own_over"), held)
+    moments = StartStates.capture(env, env_ids, kind[env_ids])
+    places = torch.arange(self._kept, self._kept + len(env_ids), device=env.device)
+    self._kept += len(env_ids)
+    self.states.put(self._first_own + places % self._own, moments)
+
+
+def keep_moments(env: ManagerBasedRlEnv, env_ids: None, sampler: str) -> None:
+  """Step event: let the `StartSampler` of this name store moments of the episodes."""
+  del env_ids
+  env.event_manager.get_term_cfg(sampler).func.keep(env)

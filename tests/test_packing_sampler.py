@@ -2,11 +2,23 @@
 
 import pytest
 import torch
+from conftest import get_test_device
+from mjlab.envs import ManagerBasedRlEnv
+from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
+from packing_env import packing_env_cfg
+from pal_mjlab.tasks.manipulation.mdp.actions import GripperActionCfg, hold_still
+from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
+from pal_mjlab.tasks.manipulation.packing.progress import packed
 from pal_mjlab.tasks.manipulation.packing.starts import (
   KINDS,
   RecentSuccess,
+  StartSampler,
+  StartStates,
+  keep_moments,
   shares_of_kinds,
 )
+from test_eurobox import unpainted
 
 ALL = torch.ones(len(KINDS), dtype=torch.bool)
 
@@ -61,3 +73,117 @@ def test_success_is_that_of_the_last_episodes() -> None:
   assert recent.mean()[1].item() == pytest.approx(200 / 500)
   recent.add(torch.full((250,), 1), torch.zeros(250, dtype=torch.bool))
   assert recent.mean()[1].item() == pytest.approx(0.0)
+
+
+ROBOTS, OWN, STEPS = 32, 48, 10
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory):
+  """Episodes of 10 steps, with a library that is nothing but other real starts."""
+  if not STORED_CONTROLLERS.is_dir():
+    pytest.skip("needs pal_kangaroo_policies")
+  file = tmp_path_factory.mktemp("starts") / "library.pt"
+  cfg = packing_env_cfg(ROBOTS)
+  cfg.actions["grippers"] = GripperActionCfg()
+  cfg.terminations["packed"] = TerminationTermCfg(func=packed, time_out=True)
+  cfg.episode_length_s = STEPS * 0.02
+  with unpainted():
+    env = ManagerBasedRlEnv(cfg, get_test_device())
+    env.reset(seed=0)
+    everyone = torch.arange(ROBOTS, device=env.device)
+    StartStates.capture(env, everyone, 1 + everyone % 3).save(file)
+    env.close()
+    cfg.events["starts"] = EventTermCfg(
+      func=StartSampler, mode="reset", params={"library": str(file), "own": OWN}
+    )
+    cfg.events["moments"] = EventTermCfg(
+      func=keep_moments, mode="step", params={"sampler": "starts"}
+    )
+    env = ManagerBasedRlEnv(cfg, get_test_device())
+  yield env
+  env.close()
+
+
+def _sampler(env) -> StartSampler:
+  return env.event_manager.get_term_cfg("starts").func
+
+
+def _steps(env, number: int) -> None:
+  for _ in range(number):
+    env.step(hold_still(env))
+
+
+def test_episodes_start_at_the_stored_states(env) -> None:
+  env.reset()
+  sampler, kinds = _sampler(env), []
+  library = sampler.states.values["box/pose"][:ROBOTS]
+  for _ in range(10):
+    env.reset()
+    kinds.append(sampler.kind.clone())
+    place = env.scene["box"].data.root_link_pose_w.clone()
+    place[:, :3] -= env.scene.env_origins
+    away = (place[:, None] - library).norm(dim=2)
+    known = away.amin(1) < 1e-4
+    assert torch.equal(known, sampler.kind > 0)
+  counts = torch.bincount(torch.cat(kinds), minlength=len(KINDS))
+  assert counts[4:].sum() == 0  # The robots did not live long enough to have moments.
+  assert (counts[:4] > 0.1 * counts.sum()).all()
+
+
+def test_moments_of_their_own_come_in_and_the_oldest_go(env) -> None:
+  env.reset()
+  sampler = _sampler(env)
+  _steps(env, 3 * STEPS)
+  own = sampler.states.kind[ROBOTS:]
+  assert len(own) == OWN
+  assert (own >= KINDS.index("own_loose")).all()
+  before = sampler.states.values["robot/pose"][ROBOTS:].clone()
+  _steps(env, 3 * STEPS)
+  after = sampler.states.values["robot/pose"][ROBOTS:]
+  assert (before != after).any(1).all()
+  assert (sampler.kind > 3).any()
+  log = env.extras["log"]
+  assert {f"Starts/share_{kind}" for kind in KINDS} < set(log)
+  assert {f"Starts/success_{kind}" for kind in KINDS} < set(log)
+
+
+def test_failed_states_are_not_kept(env) -> None:
+  env.reset()
+  robot, box = env.scene["robot"], env.scene["box"]
+  lying = robot.data.root_link_pose_w[:8].clone()
+  lying[:, 3:] = lying.new_tensor([0.5**0.5, 0.0, 0.5**0.5, 0.0])
+  gone = box.data.root_link_pose_w[8:16].clone()
+  gone[:, 2] = 0.3
+  numbers = torch.arange(16, device=env.device)
+  _sampler(env).states.kind[ROBOTS:] = 0
+  for _ in range(3 * STEPS):
+    robot.write_root_link_pose_to_sim(lying, numbers[:8])
+    box.write_root_link_pose_to_sim(gone, numbers[8:])
+    _steps(env, 1)
+  states = _sampler(env).states
+  own = states.take((states.kind > 3).nonzero()[:, 0])
+  assert len(own) > 16
+  height = own.values["box/pose"][:, 2] - own.values["layout/table_height"]
+  assert height.min() > -0.1
+  w, x, y, z = own.values["robot/pose"][:, 3:7].unbind(1)
+  assert (1 - 2 * (x**2 + y**2)).min() > 0.5
+
+
+def test_success_counts_for_the_kind_that_the_episode_started_as(env) -> None:
+  env.reset()
+  sampler = _sampler(env)
+  sampler.success = RecentSuccess(500, env.device)
+  _steps(env, STEPS - 1)
+  kinds = sampler.kind.clone()
+  # The box of those that started in the hand is done, for the second that it takes.
+  done = "pal_mjlab.tasks.manipulation.packing.progress.done"
+  with pytest.MonkeyPatch.context() as patch:
+    patch.setattr(done, lambda env: kinds == 1)
+    for _ in range(50):
+      env.termination_manager.get_term_cfg("packed").func(env)
+    _steps(env, 1)
+  present = torch.bincount(kinds, minlength=len(KINDS)) > 0
+  wanted = torch.where(present, 0.0, 0.5)
+  wanted[1] = 1.0
+  assert sampler.success.mean().tolist() == wanted.tolist()

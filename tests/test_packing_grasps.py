@@ -3,8 +3,12 @@
 import pytest
 import torch
 from conftest import get_test_device
+from mjlab.envs import ManagerBasedRlEnv
+from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse
-from pal_mjlab.tasks.manipulation.mdp.actions import hold_still
+from packing_env import packing_env_cfg
+from pal_mjlab.tasks.manipulation.mdp.actions import GripperActionCfg, hold_still
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing.make_grasps import (
   GraspMaker,
@@ -12,8 +16,13 @@ from pal_mjlab.tasks.manipulation.packing.make_grasps import (
   grasping_env,
   make_grasps,
 )
-from pal_mjlab.tasks.manipulation.packing.progress import inside, way_in
-from pal_mjlab.tasks.manipulation.packing.starts import KINDS, StartStates, start_at
+from pal_mjlab.tasks.manipulation.packing.progress import inside, packed, way_in
+from pal_mjlab.tasks.manipulation.packing.starts import (
+  KINDS,
+  StartSampler,
+  StartStates,
+  start_at,
+)
 from test_eurobox import unpainted
 
 pytestmark = pytest.mark.skipif(
@@ -134,6 +143,28 @@ def test_inside_it_lies_still_and_free(env, library) -> None:
   assert inside(env).all()
   assert not (env.scene["box_in_hand"].data.found > 0).any()
   assert (env.scene["box"].data.root_link_pos_w - start).norm(dim=1).max() < 0.005
+
+
+def test_grasps_hold_after_the_reset_of_a_training(library, tmp_path) -> None:
+  """There mjlab itself finishes the scene and resets the actions, after the events."""
+  library.save(tmp_path / "library.pt")
+  cfg = packing_env_cfg(COUNT)
+  cfg.actions["grippers"] = GripperActionCfg()
+  cfg.terminations["packed"] = TerminationTermCfg(func=packed, time_out=True)
+  cfg.events["starts"] = EventTermCfg(
+    func=StartSampler, mode="reset", params={"library": str(tmp_path / "library.pt")}
+  )
+  with unpainted():
+    env = ManagerBasedRlEnv(cfg, get_test_device())
+  env.reset(seed=0)
+  kind = env.event_manager.get_term_cfg("starts").func.kind
+  held = (kind == KINDS.index("in_hand")) | (kind == KINDS.index("over_crate"))
+  assert held.sum() > 10
+  before = _in_hand(env)[held]
+  _wait(env, 2.0)
+  slips = (_in_hand(env)[held] - before).norm(dim=1)
+  env.close()
+  assert slips.max() < 0.01
 
 
 def test_the_film_shows_them_move(maker, tmp_path) -> None:
