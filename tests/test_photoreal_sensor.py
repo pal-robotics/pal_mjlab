@@ -98,6 +98,8 @@ def _make_env(
   turned=False,
   look=None,
   textures="",
+  more=None,
+  **events,
 ):
   """A head that floats at camera height, 50 Hz control over 200 Hz physics."""
   entities = {
@@ -109,6 +111,7 @@ def _make_env(
     entities["ball"] = EntityCfg(
       spec_fn=_ball_spec, init_state=EntityCfg.InitialStateCfg(pos=(1.1, 0.05, 0.85))
     )
+  entities.update(more or {})
   camera = PhotorealCameraCfg(
     name="camera",
     mount=MOUNT,
@@ -145,6 +148,7 @@ def _make_env(
     del cfg.events["room"]
   if look is not None:
     cfg.events["look"] = look
+  cfg.events.update(events)
   if turned:  # after the room was chosen, as another task may do it
     anywhere = {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (-np.pi, np.pi)}
     cfg.events["turn"] = EventTermCfg(

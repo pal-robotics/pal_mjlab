@@ -86,8 +86,10 @@ def randomize_look(
 
   Args:
     materials: for the names of materials (regular expressions), what they are for, such as
-      "table": they become any of the sensor's materials for that. "" keeps their look and
-      changes their brightness. Each needs an object of its own, or several change together.
+      "table": they become any of the sensor's materials for that. If the sensor has none,
+      it is a pattern of names too, for an object that brings its own choice. "" keeps their
+      look and changes their brightness. Each needs an object of its own, or several change
+      together.
   """
   camera = env.scene[sensor_name]
   assert isinstance(camera, PhotorealCamera)
@@ -126,7 +128,8 @@ def randomize_look(
     changed = camera.find_materials(pattern)
     draw = camera.dice.roll(env_ids, 5 * len(changed)).view(len(env_ids), -1, 5)
     if use and ranges.materials:
-      choice = camera.materials[use]
+      known = camera.materials.get(use)
+      choice = camera.find_materials(use) if known is None else known
       like = choice[(draw[..., 0] * len(choice)).long()]
     else:
       like = changed.expand(len(env_ids), -1)
