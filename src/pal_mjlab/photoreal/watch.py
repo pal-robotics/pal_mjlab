@@ -1,6 +1,6 @@
 """Watch the simulation in the browser, and live what Kangaroo's camera makes of it.
 
-python -m pal_mjlab.photoreal.watch PACK [PACK ...] --textures FOLDER
+python -m pal_mjlab.photoreal.watch
 
 mjlab's `play` opens the same viewer, but it only shows pictures of mjlab's own cameras.
 """
@@ -27,9 +27,8 @@ _ENLARGE = 3
 
 @dataclass
 class WatchCfg:
-  packs: tyro.conf.Positional[tuple[Path, ...]]
-  textures: Path | None = None
-  """What tables and boxes are made of. Without it they are plain."""
+  scans: tyro.conf.Positional[Path] = Path("../../scans")
+  """The folder with a scene pack in */pack for each room, and maybe `textures`."""
   num_spots: int = 32
   """Most places in the rooms to choose from, 33 MB of GPU memory each."""
   seed: int = 0
@@ -78,7 +77,11 @@ class PictureViewer(ViserPlayViewer):
 
 def watch_env_cfg(cfg: WatchCfg) -> ManagerBasedRlEnvCfg:
   """The demo's environment, once, until it is reset by hand."""
-  env_cfg = demo_env_cfg(1, tuple(map(str, cfg.packs)), str(cfg.textures or ""))
+  packs = tuple(map(str, sorted(cfg.scans.glob("*/pack"))))
+  if not packs:
+    raise FileNotFoundError(f"no scene packs in {cfg.scans.resolve()}/*/pack")
+  textures = cfg.scans / "textures"
+  env_cfg = demo_env_cfg(1, packs, str(textures) if textures.is_dir() else "")
   env_cfg.scene.sensors[0].num_spots = cfg.num_spots
   env_cfg.scene.entities["robot"] = _held(env_cfg.scene.entities["robot"])
   env_cfg.terminations.clear()

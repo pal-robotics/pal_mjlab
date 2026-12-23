@@ -18,9 +18,10 @@ pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU"
 
 @pytest.fixture(scope="module")
 def viewer(tmp_path_factory):
-  folder = tmp_path_factory.mktemp("packs") / "room"
-  make_pack(make_room(), "room", "made up", "CC0", spots=4).save(folder)
-  env_cfg = watch_env_cfg(WatchCfg((folder,)))
+  scans = tmp_path_factory.mktemp("scans")
+  pack = make_pack(make_room(), "room", "made up", "CC0", spots=4)
+  pack.save(scans / "room" / "pack")
+  env_cfg = watch_env_cfg(WatchCfg(scans))
   env = RslRlVecEnvWrapper(ManagerBasedRlEnv(env_cfg, "cuda:0"))
   viewer = PictureViewer(env, Sway(env))
   viewer.setup()
