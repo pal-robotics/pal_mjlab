@@ -59,7 +59,8 @@ class PhotorealImages:
 class PhotorealCamera(Sensor[PhotorealImages]):
   """The simulated part of each image is drawn first, then the room around it.
 
-  It needs `randomize_room` among the reset events, to choose where each environment stands.
+  It needs `randomize_look` or `randomize_room` among the reset events, to choose where each
+  environment stands.
   mjlab's own renderer is not involved.
   """
 
@@ -179,6 +180,8 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     if self._foreground is not None:
       self._foreground.close()
       self._foreground = None
+    # PyTorch holds on to memory that it no longer uses, which Warp needs now.
+    torch.cuda.empty_cache()
     self.pool.load(packs)
     self.rooms.spot.fill_(-1)
     self.reset()
@@ -237,8 +240,8 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     if self._started and due.any():
       if (wp.to_torch(self.rooms.spot)[due] < 0).any():
         raise RuntimeError(
-          f"camera '{self.cfg.name}' has environments without a room: "
-          "add randomize_room to the reset events"
+          f"camera '{self.cfg.name}' has environments without a room: add randomize_look "
+          "or randomize_room to the reset events, and reset them all after a swap"
         )
       self._place_now(torch.nonzero(due & self._to_place).flatten())
       self._light_now(torch.nonzero(due & self._to_light).flatten())

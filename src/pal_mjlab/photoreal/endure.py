@@ -24,59 +24,95 @@ class EndureCfg:
   minutes: float = 30.0
   swap_minutes: float = 5.0
   """How often all rooms are replaced. The order of the packs turns by one each time."""
+  report_minutes: float = 1.0
   device: str = "cuda:0"
 
 
+@wp.kernel
+def _count(
+  linear: wp.array3d[wp.vec3h],
+  coverage: wp.array3d[wp.float32],
+  room_distance: wp.array3d[wp.float32],
+  drawn: wp.array[wp.bool],
+  counts: wp.array[wp.int32],
+):
+  """Images, numbers that are no light, and pixels with neither room nor robot."""
+  i, row, column = wp.tid()
+  if not drawn[i]:
+    return
+  if row == 0 and column == 0:
+    wp.atomic_add(counts, 0, 1)
+  light = wp.vec3(linear[i, row, column])
+  if not wp.isfinite(light):
+    wp.atomic_add(counts, 1, 1)
+  elif wp.length_sq(light) == 0.0 and coverage[i, row, column] < 0.5:
+    if room_distance[i, row, column] >= wp.float32(NOWHERE):
+      wp.atomic_add(counts, 2, 1)
+
+
+def _start_over(env: ManagerBasedRlEnv) -> None:
+  """Reset all, and let their episodes end at different times, not all at once."""
+  env.reset()
+  ages = torch.randint(0, env.max_episode_length, (env.num_envs,), device=env.device)
+  env.episode_length_buf[:] = ages
+
+
 def endure(cfg: EndureCfg) -> bool:
-  """Print a line every minute, and whether all of them were good."""
+  """Print a line every minute and at the end, and return whether all of them were good.
+
+  Good is that no more memory is in use than at first, and no light is an invalid number.
+  """
   packs, device = list(cfg.packs), cfg.device
   env_cfg = demo_env_cfg(cfg.num_envs, cfg.packs, cfg.textures, episode_length_s=2.0)
   env = ManagerBasedRlEnv(env_cfg, device)
-  env.reset()
-  # So that a few of them are reset at every step, not all at once.
-  env.episode_length_buf[:] = torch.randint(0, env.max_episode_length, (cfg.num_envs,))
+  _start_over(env)
   camera = env.scene["camera"]
   size = env.action_manager.total_action_dim
   pixels = camera.cfg.mount.height * camera.cfg.mount.width
+  counts = wp.zeros(3, dtype=wp.int32, device=device)
   start = last = swapped = time.perf_counter()
-  good, images, resets, invalid, gaps, first_mib = True, 0, 0, 0, 0, 0
-  while time.perf_counter() - start < 60 * cfg.minutes:
-    _, _, _, timed_out, _ = env.step(
-      0.2 * torch.randn((cfg.num_envs, size), device=device)
-    )
-    resets += int(timed_out.sum())
-    new = camera._drawn
-    images += int(new.sum())
-    light = wp.to_torch(camera._linear)[new]
-    invalid += int((~torch.isfinite(light)).sum())
-    behind = wp.to_torch(camera.foreground.coverage)[new] < 0.5
-    nothing = wp.to_torch(camera.room_distance)[new] >= NOWHERE
-    gaps += int((behind & nothing & (light == 0).all(-1)).sum())
+  good, over, resets, most, first = True, False, 0, 0, 0
+  while not over:
+    actions = 0.2 * torch.randn((cfg.num_envs, size), device=device)
+    timed_out = int(env.step(actions)[3].sum())
+    resets, most = resets + timed_out, max(most, timed_out)
+    shown = [camera._linear, camera.foreground.coverage, camera.room_distance]
+    inputs = [*shown, wp.from_torch(camera._drawn)]
+    wp.launch(_count, camera._linear.shape, inputs, [counts], device=device)
+
     now = time.perf_counter()
-    if now - swapped > 60 * cfg.swap_minutes:
-      packs = packs[1:] + packs[:1]
-      camera.swap(packs)
-      env.reset()
-      swapped = time.perf_counter()
-      print(json.dumps({"seconds_to_swap": round(swapped - now, 1)}), flush=True)
-    if now - last > 60:
+    over = now - start > 60 * cfg.minutes
+    if over or now - last > 60 * cfg.report_minutes:
+      images, invalid, gaps = counts.numpy().tolist()
       free, total = torch.cuda.mem_get_info(device)
-      mib = round((total - free) / 2**20)
-      first_mib = first_mib or mib
-      steady = abs(mib - first_mib) < 50
+      used = wp.get_mempool_used_mem_current(device) + torch.cuda.memory_allocated(
+        device
+      )
+      used = round(used / 2**20)
+      first = first or used
       line = {
-        "minute": round((now - start) / 60),
-        "gpu_mib": mib,
+        "minute": round((now - start) / 60, 1),
+        "used_mib": used,
+        # With what the allocators hold in reserve, and what other programs use.
+        "gpu_mib": round((total - free) / 2**20),
         "images_per_s": round(images / (now - last)),
         "resets": resets,
+        "most_resets_at_once": most,
         "invalid_numbers": invalid,
         # What the scan does not have, such as a ceiling when the robot falls on its back.
         "gaps_percent": round(100 * gaps / max(images * pixels, 1), 3),
-        "good": steady and invalid == 0,
+        "good": used < first + 50 and invalid == 0,
       }
       print(json.dumps(line), flush=True)
       good, last = good and line["good"], time.perf_counter()
-      images = resets = invalid = gaps = 0
+      resets = most = 0
+      counts.zero_()
+    if not over and now - swapped > 60 * cfg.swap_minutes:
+      began, packs = time.perf_counter(), packs[1:] + packs[:1]
+      camera.swap(packs)
+      _start_over(env)
+      swapped = time.perf_counter()
+      print(json.dumps({"seconds_to_swap": round(swapped - began, 1)}), flush=True)
   return good
 
 
