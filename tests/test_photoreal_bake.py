@@ -6,6 +6,7 @@ import warp as wp
 
 pytest.importorskip("mujoco_warp", minversion="4.2")
 
+from pal_mjlab.photoreal import bake
 from pal_mjlab.photoreal.bake import bake_probes, draw_splats, shrink
 from pal_mjlab.photoreal.cubemap import (
   FACE_AXES,
@@ -190,3 +191,18 @@ def test_nothing_is_too_far_away_to_be_drawn() -> None:
   middle = FACE_PIXELS // 2
 
   assert probes.distance[0, 0, middle, middle] == pytest.approx(70, abs=1)
+
+
+@needs_gpu
+def test_the_scan_is_stored_and_sorted_once(monkeypatch) -> None:
+  # Millions of splats take most of the memory, once for every context made from them.
+  made, create = [], bake.mjwarp.create_render_context
+
+  def count(*args, **settings):
+    made.append(settings["splat_position"])
+    return create(*args, **settings)
+
+  monkeypatch.setattr(bake.mjwarp, "create_render_context", count)
+  draw_splats(make_room(furniture=False), _EYE[None], FACE_AXES[:1], 90.0, 32, 32)
+
+  assert len(made) == 1

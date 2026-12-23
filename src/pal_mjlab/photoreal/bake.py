@@ -1,10 +1,11 @@
 """Splats into panoramas of colour and distance, drawn once by mujoco_warp."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import mujoco
 import mujoco_warp as mjwarp
 import numpy as np
+import warp as wp
 
 from pal_mjlab.photoreal.cubemap import (
   FACE_AXES,
@@ -81,25 +82,28 @@ def draw_splats(
   model = mjwarp.put_model(mj_model)
   data = mjwarp.make_data(mj_model, nworld=_VIEWS_AT_ONCE)
 
-  def context(**settings) -> mjwarp.RenderContext:
-    return mjwarp.create_render_context(
-      mj_model,
-      nworld=_VIEWS_AT_ONCE,
-      cam_res=size,
-      render_depth=True,
-      splat_position=splats.position,
-      splat_rotation=splats.rotation,
-      splat_scale=splats.scale,
-      splat_rgba=splats.rgba,
-      **settings,
-    )
-
-  solid = context(render_rgb=True)
+  solid = mjwarp.create_render_context(
+    mj_model,
+    nworld=_VIEWS_AT_ONCE,
+    cam_res=size,
+    render_rgb=True,
+    render_depth=True,
+    splat_position=splats.position,
+    splat_rotation=splats.rotation,
+    splat_scale=splats.scale,
+    splat_rgba=splats.rgba,
+  )
   # Trainers learn black surfaces as splats that are hardly there. They look right, but
   # only these see where they are. One for each opacity, because the renderer keeps the first
-  # threshold that it has drawn with.
+  # threshold that it has drawn with. They share the scan, its search tree and the images
+  # with the first, which must not have drawn yet.
   faint = [
-    context(render_rgb=False, splat_depth_transmittance_threshold=1 - opacity)
+    replace(
+      solid,
+      render_rgb=wp.zeros(1, dtype=bool),
+      any_rgb=False,
+      splat_depth_transmittance_threshold=1 - opacity,
+    )
     for opacity in _FAINT
   ]
   along_ray = _ray_lengths(size, fovy)
@@ -119,10 +123,10 @@ def draw_splats(
     mjwarp.camlight(model, data)
     shape = (_VIEWS_AT_ONCE, size[1], size[0])
     depth = np.zeros((len(views), *shape[1:]), np.float32)
+    mjwarp.refit_bvh(model, data, solid)
     for each in (solid, *faint):
       if (depth > 0).all():
         break
-      mjwarp.refit_bvh(model, data, each)
       mjwarp.render(model, data, each)
       behind = each.depth_data.numpy().reshape(shape)[: len(views)]
       depth = np.where(depth > 0, depth, behind)
