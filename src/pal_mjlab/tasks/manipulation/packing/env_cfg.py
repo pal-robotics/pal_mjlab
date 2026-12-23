@@ -185,7 +185,7 @@ def packing_env_cfg(
     rewards={
       "packing": RewardTermCfg(func=packing_reward, weight=1.0),
       "in_view": RewardTermCfg(func=in_view, weight=IN_VIEW_WEIGHT),
-      "action_rate": RewardTermCfg(func=action_rate_l2, weight=-0.01),
+      "action_rate": RewardTermCfg(func=action_rate_l2, weight=-0.003),
       "joint_limits": RewardTermCfg(
         func=joint_pos_limits, weight=-10.0, params={"asset_cfg": arms}
       ),

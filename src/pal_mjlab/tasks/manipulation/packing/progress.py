@@ -93,8 +93,15 @@ def done(env: ManagerBasedRlEnv) -> torch.Tensor:
 
 
 def reach(env: ManagerBasedRlEnv) -> torch.Tensor:
-  """0 to 1. It stays at 1 once the box is inside, so that letting go costs nothing."""
-  return torch.where(inside(env), 1.0, 1 - torch.tanh(hand_distance(env) / 0.2))
+  """0 to 1. It stays at 1 once the box is inside, so that letting go costs nothing.
+
+  Half of it is wide, half is narrow. At a start the nearer hand is 60 cm away, where a
+  width of 20 cm pays 0.005 and one of 50 cm 0.17. In the last 5 cm the wide half hardly
+  changes, and there it is decided whether the box is between the fingers.
+  """
+  distance = hand_distance(env)
+  far = torch.tanh(distance / 0.5) + torch.tanh(distance / 0.1)
+  return torch.where(inside(env), 1.0, 1 - far / 2)
 
 
 def bring(env: ManagerBasedRlEnv) -> torch.Tensor:

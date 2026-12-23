@@ -249,7 +249,18 @@ def test_hand_distance_is_to_the_nearer_hand(env) -> None:
     assert torch.allclose(
       hand_distance(env), torch.full((NUM_ENVS,), 0.07).to(env.device)
     )
-    assert torch.allclose(reach(env), 1 - torch.tanh(hand_distance(env) / 0.2))
+
+
+def test_reaching_pays_from_the_start_on(env) -> None:
+  """10 cm nearer are worth 0.03 as far away as the hands are at a start, and the last
+  5 cm, from beside the box to around it, are worth 0.2."""
+
+  def at(metres: float) -> torch.Tensor:
+    _put_hand_on_box(env, away=metres)
+    return reach(env)
+
+  assert (at(0.5) - at(0.6)).min() > 0.03
+  assert (at(0.01) - at(0.06)).min() > 0.2
 
 
 def test_in_view(env) -> None:
