@@ -9,7 +9,6 @@ from mjlab.rl import (
   RslRlOnPolicyRunnerCfg,
   RslRlPpoAlgorithmCfg,
 )
-from mjlab.tasks.manipulation.rl import ManipulationOnPolicyRunner
 from rsl_rl.algorithms import PPO
 from rsl_rl.env import VecEnv
 from rsl_rl.storage import RolloutStorage
@@ -18,6 +17,7 @@ from tensordict import TensorDict
 
 from pal_mjlab.tasks.manipulation.rl.image_model import ImageModel
 from pal_mjlab.tasks.manipulation.rl.image_pool import ImageRolloutStorage
+from pal_mjlab.tasks.manipulation.rl.runner import TargetRunner
 
 
 class ImagePPO(PPO):
@@ -114,8 +114,8 @@ class _WhereLoss:
     return errors
 
 
-class ImageRunner(ManipulationOnPolicyRunner):
-  """mjlab's runner for manipulation, for tasks whose `rl_cfg` is an `ImagePolicyCfg`.
+class ImageRunner(TargetRunner):
+  """The runner for tasks whose `rl_cfg` is an `ImagePolicyCfg`.
 
   Its checkpoints hold all that learning goes on with: the running means and spreads are
   part of the networks, and a new episode begins with a new image.

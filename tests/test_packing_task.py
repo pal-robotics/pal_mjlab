@@ -1,20 +1,25 @@
 """The packing task with the true state: what is seen, what is logged, and how it is judged."""
 
 import math
+from dataclasses import asdict
 
 import mjlab
+import onnx
 import pytest
 import torch
 import tyro
 from conftest import get_test_device
 from mjlab.envs import ManagerBasedRlEnv
+from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.scripts.train import TrainConfig
-from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.utils.lab_api.math import quat_from_euler_xyz, quat_mul
+from onnx.reference import ReferenceEvaluator
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import TASK
 from pal_mjlab.tasks.manipulation.packing.progress import STAGES, stages
 from pal_mjlab.tasks.manipulation.packing.scene import build, crate_height, crate_pose
+from tensordict import TensorDict
 from test_eurobox import unpainted
 
 pytestmark = pytest.mark.skipif(
@@ -181,6 +186,43 @@ def test_the_log_says_how_far_episodes_get(env) -> None:
     f"Episode_Termination/{name}"
     for name in ("time_out", "packed", "fallen", "box_lost", "broken")
   }
+
+
+def test_the_exported_file_says_what_goes_in_and_out(env, tmp_path) -> None:
+  env.reset(seed=0)
+  agent = asdict(load_rl_cfg(TASK))
+  wrapped = RslRlVecEnvWrapper(env)
+  runner = load_runner_cls(TASK)(wrapped, agent, str(tmp_path), get_test_device())
+  runner.save(str(tmp_path / "model_0.pt"))
+
+  model = onnx.load(tmp_path / f"{tmp_path.name}.onnx")
+  told = {entry.key: entry.value.split(",") for entry in model.metadata_props}
+  assert told["observation_names"] == [*OWN, *STATE]
+  assert told["action_names"] == [
+    "pelvis_2_joint",
+    *(f"arm_left_{number}_joint" for number in range(1, 8)),
+    *(f"arm_right_{number}_joint" for number in range(1, 8)),
+    "base_height",
+    "gripper_left_finger_joint",
+    "gripper_right_finger_joint",
+  ]
+  # What -1 and 1 stand for: rad/s, m/s for the height, and an opening in m.
+  assert told["action_kinds"] == ["speed"] * 16 + ["position"] * 2
+  low, high, fastest = (
+    [float(value) for value in told[f"action_{name}"]]
+    for name in ("low", "high", "max_speeds")
+  )
+  assert low == pytest.approx([-2.0] * 15 + [-0.15] + [0.0] * 2)
+  assert high == pytest.approx([2.0] * 15 + [0.15] + [0.07] * 2)
+  assert fastest == pytest.approx([2.0] * 15 + [0.15] + [0.14] * 2)
+
+  seen = TensorDict(dict(env.obs_buf), batch_size=[env.num_envs])[:1]
+  with torch.no_grad():
+    wanted = runner.get_inference_policy(device=get_test_device())(seen)
+  inputs = torch.cat([seen["own"], seen["state"]], 1).cpu().numpy()
+  [name] = [entry.name for entry in model.graph.input]
+  [said] = ReferenceEvaluator(model).run(None, {name: inputs})
+  assert torch.allclose(torch.from_numpy(said), wanted.cpu(), atol=1e-4)
 
 
 def test_folders_and_robots_come_from_the_command_line() -> None:

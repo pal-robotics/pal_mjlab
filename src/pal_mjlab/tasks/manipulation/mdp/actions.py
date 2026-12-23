@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 import torch
 from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
@@ -57,8 +57,20 @@ class ResumableAction(ActionTerm):
         values[env_ids] = state[name]
     self._restored.clear()
 
+  command_kind: ClassVar[Literal["speed", "position"]]
+  """Whether a command says how fast its target is to move, or where it is to go."""
   max_step: torch.Tensor
   """How far a target moves in one step at most, (action_dim,), in rad and m."""
+
+  @property
+  @abstractmethod
+  def command_names(self) -> tuple[str, ...]:
+    """What each number of the action moves."""
+
+  @property
+  @abstractmethod
+  def command_range(self) -> tuple[torch.Tensor, torch.Tensor]:
+    """What the commands -1 and 1 stand for, (action_dim,) each, in rad, m and s."""
 
   @abstractmethod
   def hold_still(self) -> torch.Tensor:
@@ -98,6 +110,7 @@ class UpperBodyActionCfg(ActionTermCfg):
 
 class UpperBodyAction(ResumableAction):
   cfg: UpperBodyActionCfg
+  command_kind = "speed"
 
   def __init__(self, cfg: UpperBodyActionCfg, env: ManagerBasedRlEnv) -> None:
     super().__init__(cfg, env)
@@ -137,6 +150,15 @@ class UpperBodyAction(ResumableAction):
   @property
   def action_dim(self) -> int:
     return len(self.joint_names) + 1
+
+  @property
+  def command_names(self) -> tuple[str, ...]:
+    return (*self.joint_names, "base_height")
+
+  @property
+  def command_range(self) -> tuple[torch.Tensor, torch.Tensor]:
+    speeds = self.max_step / self._env.step_dt
+    return -speeds, speeds
 
   def hold_still(self) -> torch.Tensor:
     return torch.zeros_like(self.target)
@@ -266,6 +288,7 @@ class GripperActionCfg(ActionTermCfg):
 
 class GripperAction(ResumableAction):
   cfg: GripperActionCfg
+  command_kind = "position"
   joint_names = ("gripper_left_finger_joint", "gripper_right_finger_joint")
 
   def __init__(self, cfg: GripperActionCfg, env: ManagerBasedRlEnv) -> None:
@@ -279,6 +302,15 @@ class GripperAction(ResumableAction):
   @property
   def action_dim(self) -> int:
     return len(self.joint_names)
+
+  @property
+  def command_names(self) -> tuple[str, ...]:
+    return self.joint_names
+
+  @property
+  def command_range(self) -> tuple[torch.Tensor, torch.Tensor]:
+    closed = torch.zeros(2, device=self.device)
+    return closed, closed + GRIPPER_STROKE
 
   def hold_still(self) -> torch.Tensor:
     return 2 * self.target / GRIPPER_STROKE - 1
