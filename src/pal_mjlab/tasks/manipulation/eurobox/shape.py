@@ -31,10 +31,12 @@ _BEVEL = 0.0008  # (e), of ribs
 _STEEP = 0.0004  # (e), how much the sides of a rib lean
 _HOLE_CORNER = 0.004  # (e)
 _HOLE_EDGE = 0.0012  # (e)
+_SHALLOW = np.cos(np.radians(25))
+"""Bends of fewer degrees look round."""
 
 
 class Hole(NamedTuple):
-  """Of a handle. Left and right are from the middle of the side, seen from inside."""
+  """Of a handle. Left and right are from the middle of the side, seen from outside."""
 
   left: float
   right: float
@@ -58,6 +60,10 @@ class Mesh(NamedTuple):
   """(n, 3)"""
   faces: np.ndarray
   """(m, 3) numbers of points, counter-clockwise from outside."""
+  normals: np.ndarray
+  """(j, 3)"""
+  normal_faces: np.ndarray
+  """(m, 3) numbers of normals."""
   places: np.ndarray
   """(k, 2) on the crate's sheet of texture, metres."""
   place_faces: np.ndarray
@@ -79,12 +85,12 @@ class Sheet(NamedTuple):
 # The way around the crate starts in the middle of a corner and runs counter-clockwise, seen
 # from above, past the sides that face +x, +y, -x and -y. Corners count as long as they are
 # on the outside.
-_HALF = np.array([INNER_LENGTH, INNER_WIDTH, INNER_LENGTH, INNER_WIDTH]) / 2
-_STRAIGHT = 2 * (np.roll(_HALF, 1) - _CORNER)
+HALF = np.array([INNER_LENGTH, INNER_WIDTH, INNER_LENGTH, INNER_WIDTH]) / 2
+_STRAIGHT = 2 * (np.roll(HALF, 1) - _CORNER)
 _ARC = np.pi / 2 * (_CORNER + SIDE)
 AROUND = float(np.sum(_STRAIGHT + _ARC))
-_ENDS = np.cumsum(_STRAIGHT + _ARC)
-MIDDLES = _ENDS - (_STRAIGHT + _ARC) / 2
+ENDS = np.cumsum(_STRAIGHT + _ARC)
+MIDDLES = ENDS - (_STRAIGHT + _ARC) / 2
 """Of the four sides, on the way around."""
 
 
@@ -132,7 +138,7 @@ def _ribbed(height: float) -> list[Rib]:
       raised.append(_upright(side, 0, 2 * end, third, third + thin))
       for u in (-0.0585, 0.0585):
         raised.append(_upright(side, u, thin, third, second))
-    corner = _ENDS[side]
+    corner = ENDS[side]
     raised.append(Rib(corner - 0.012, corner + 0.012, FOOT, height, 0.0095))
     before, after = MIDDLES[side] + end, MIDDLES[(side + 1) % 4]
     after = after + AROUND * (side == 3) - beside_corners[(side + 1) % 2]
@@ -152,16 +158,17 @@ def _panelled(height: float) -> list[Rib]:
     _all_around(FOOT, FOOT + 0.012, 0.0125),
   ]
   for side in range(4):
-    corner = _ENDS[side]
-    raised.append(Rib(corner - 0.05, corner + 0.05, FOOT, height, 0.0125))
-    raised.append(Rib(corner - 0.034, corner + 0.034, FOOT, height, 0.0145))
+    corner = ENDS[side]
+    raised.append(Rib(corner - 0.05, corner + 0.05, FOOT, height, 0.0118))
+    for u in (-0.032, -0.016, 0, 0.016, 0.032):  # with flutes between them
+      raised.append(Rib(corner + u - 0.0055, corner + u + 0.0055, FOOT, height, 0.0145))
     if side % 2:
       for u in (-0.0785, 0.0785):  # beside the handle and down to the foot
         raised.append(_upright(side, u, 0.008, FOOT, height, 0.0142))
     elif height > 0.2:  # raised places for labels
       top = min(0.12, band - 0.03)
-      raised.append(_upright(side, 0.07, 0.15, 0.045, top, 0.0107))
-      raised.append(_upright(side, -0.11, 0.05, 0.07, top, 0.0107))
+      raised.append(_upright(side, -0.07, 0.15, 0.045, top, 0.0107))
+      raised.append(_upright(side, 0.11, 0.05, 0.07, top, 0.0107))
   return raised
 
 
@@ -281,6 +288,35 @@ def crate_mesh(height: float, design: Design) -> Mesh:
   return surface.mesh()
 
 
+LABEL = (0.09, 0.052)
+"""Width and height, metres (p)."""
+_PAPER = 0.0002
+
+
+def label_mesh(height: float, design: Design) -> Mesh:
+  """A sticker on the side that faces -x, near its right end, as thick as paper."""
+  raised = ribs(height, design)
+  if design == "ribbed":
+    u, z = 0.093, max(height - 0.12, 0.052)  # (p)
+  else:
+    u, z = -0.07, min(0.085, height / 2 - 0.012)  # (p), on the raised place
+  corners = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) / 2 * LABEL
+  s, up = MIDDLES[2] + u + corners[:, 0], z + corners[:, 1]
+  wall = relief(raised, s, up).max() - _SLOPE * (height - up)
+  flat, normal = _trace(s)
+  sheets = [
+    np.column_stack([flat + normal * (wall + out)[:, None], up]) for out in (0, _PAPER)
+  ]
+  surface = _Surface()
+  behind, front = surface.add_points(np.stack(sheets))
+  places = np.array([[[0, 0], [0, 1]], [[1, 0], [1, 1]]], dtype=float)
+  surface.add_grid(front[[[0, 3], [1, 2]]], places)
+  surface.add_grid(behind[[[1, 2], [0, 3]]], places)
+  edge = np.stack([np.append(behind, behind[0]), np.append(front, front[0])], 1)
+  surface.add_grid(edge, np.zeros((5, 2, 2)))
+  return surface.mesh()
+
+
 def _grid(
   height: float, raised: list[Rib], holes: list[tuple[int, Hole]]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -293,7 +329,7 @@ def _grid(
     if rib.end - rib.start < AROUND:
       around += [(rib.start + edge) % AROUND, (rib.end - edge) % AROUND]
     up += [rib.bottom + edge, rib.top - edge]
-  for end in _ENDS:
+  for end in ENDS:
     around.append((end + np.linspace(-_ARC / 2, _ARC / 2, 9)) % AROUND)
   edge = np.array([-_HOLE_EDGE, 0, _HOLE_CORNER])
   for side, hole in holes:
@@ -323,7 +359,7 @@ def _rounded(distance: np.ndarray, radius: float) -> np.ndarray:
 
 def _trace(around: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
   """The inside of the wall, seen from above: points (..., 2) and the way out from there."""
-  side = np.minimum(np.searchsorted(_ENDS, around, side="right"), 3)
+  side = np.minimum(np.searchsorted(ENDS, around, side="right"), 3)
   u = around - MIDDLES[side]
   straight = np.clip(u, -_STRAIGHT[side] / 2, _STRAIGHT[side] / 2)
   turn = side * np.pi / 2
@@ -331,8 +367,39 @@ def _trace(around: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
   along = np.stack([-out[..., 1], out[..., 0]], -1)
   angle = ((u - straight) / _ARC * np.pi / 2)[..., None]
   normal = np.cos(angle) * out + np.sin(angle) * along
-  centre = (_HALF[side] - _CORNER)[..., None] * out + straight[..., None] * along
+  centre = (HALF[side] - _CORNER)[..., None] * out + straight[..., None] * along
   return centre + _CORNER * normal, normal
+
+
+def _smooth_normals(
+  points: np.ndarray, faces: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+  """Normals (j, 3), and which of them each corner of each triangle has.
+
+  Only shallow bends are smoothed, such as those of a rounded corner. MuJoCo's own normals
+  smooth the edges of the ribs too, which leaves streaks on the flat panels beside them.
+  """
+  corners = points[faces]
+  across = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+  flat = across / np.linalg.norm(across, axis=1, keepdims=True)
+  # Every pair of triangles that share a point.
+  order = np.argsort(faces.ravel(), kind="stable")
+  face = order // 3
+  count = np.bincount(faces.ravel())
+  each = np.repeat(count, count)
+  first = np.repeat(np.cumsum(count) - count, count)
+  mine = np.repeat(np.arange(len(face)), each)
+  other = np.arange(len(mine)) - np.repeat(np.cumsum(each) - each, each) + first[mine]
+  near = (flat[face[mine]] * flat[face[other]]).sum(1) > _SHALLOW
+  mine, other = mine[near], other[near]
+  total = np.zeros((len(face), 3))
+  for axis in range(3):
+    weights = across[face[other], axis]
+    total[:, axis] = np.bincount(mine, weights, len(face))
+  normals = np.zeros_like(total)
+  normals[order] = total / np.linalg.norm(total, axis=1, keepdims=True)
+  normals, numbers = np.unique(normals.round(7), axis=0, return_inverse=True)
+  return normals, numbers.reshape(-1, 3)
 
 
 class _Surface:
@@ -361,7 +428,7 @@ class _Surface:
     self, ring: np.ndarray, around: np.ndarray, up: float, corner: tuple[float, float]
   ) -> None:
     """Close the crate's floor (up > 0) or its underside, inside a ring of points."""
-    x, y = _HALF[0] - 0.03, _HALF[1] - 0.03
+    x, y = HALF[0] - 0.03, HALF[1] - 0.03
     middle = np.array([[x, y, up], [-x, y, up], [-x, -y, up], [x, -y, up]])
     numbers = np.concatenate([ring, self.add_points(middle)])
     # Each point belongs to the nearest corner. Corner 0 is between the sides +x and +y.
@@ -386,9 +453,11 @@ class _Surface:
   def mesh(self) -> Mesh:
     """Without the points that only a handle's missing cells would have used."""
     used, faces = np.unique(np.concatenate(self._faces), return_inverse=True)
+    points, faces = self.points[used], faces.reshape(-1, 3)
     return Mesh(
-      self.points[used],
-      faces.reshape(-1, 3),
+      points,
+      faces,
+      *_smooth_normals(points, faces),
       np.concatenate(self._places),
       np.concatenate(self._place_faces),
     )
