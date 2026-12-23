@@ -133,13 +133,16 @@ Baking renders at high resolution with mujoco_warp's native splats, and shrinks 
 per cube face with proper filtering. That matches the camera's own detail at training size
 (about 2.7 pixels per degree in the centre of its image, 4 in the panorama's). A probe is then
 about 8.3 MB, so 128 spots with 4 probes take about 4.2 GB on the GPU.
-When there are more scans than fit, a background thread swaps part of the pool between
-training iterations.
+When there are more scans than fit, `PhotorealCamera.swap` replaces the whole pool between
+training iterations, after which every environment is reset. It takes 13 s for 128 places:
+raywarp 0.4.0 cannot change a light map while it runs, so its renderer is built again.
 
 **Lights are brighter than the scan says.** Scans store ordinary clipped images, in which a
 lamp is as bright as white paper. Used as they are they give flat light and no shadows. The
-baker finds the clipped areas and restores their brightness to a range typical of windows
-and lamps; training randomises that factor.
+clipped areas are found when a room is loaded and made 12 times brighter, whole areas at a
+time and only if they are mostly above the height of a table, so white worktops stay as they
+are. Training randomises the strength of the main light instead of that factor, which would
+not show in the drawn windows: they are white either way.
 
 A reader turns scan files into splats. It reads the standard PLY that splat trainers export,
 which is what our own scans will be, and the compressed PLY of InteriorGS.
@@ -158,8 +161,10 @@ another usually sees past it, and a point that two of them see through is not a 
 a flaw of the scan. The walk is done once per pixel; four rays per pixel start from what it
 and its neighbours found.
 
-The robot's own shadow on the scanned floor is added by darkening the floor where the main
-light is blocked.
+Robot, table and objects take light from the scanned surfaces and from each other. Five rays
+per pixel find out how much, one towards the main light and four into the open, through
+mujoco_warp's scene tree and the robot's collision shapes, which is 7 times faster than its
+meshes. The surface is darkened by the share of the light that no longer arrives.
 
 First supported range: the camera within ±30 cm of its spot sideways and ±15 cm in height, to
 cover squatting and leaning, at any heading. Turning costs nothing, only moving does. Walking
@@ -187,14 +192,16 @@ small interface: linear colour, coverage and distance per pixel.
 Edges are blended with the coverage mask, not cut, so the arm has no jagged outline or halo.
 
 Materials: the robot gets a small hand-made set (painted shell, anodised metal, rubber pads,
-black plastic), projected from three sides because its STL meshes have no texture
-coordinates. Tables and objects draw from CC0 material libraries.
+printed plastic), all matt black as in PAL's photographs. Its STL meshes get texture
+coordinates, each triangle from the side that it faces most. Tables and objects take the look
+of any material of a folder of CC0 textures, a different one in every environment.
 
 ### 4. The camera
 
 Applied on the GPU to the finished linear image, per environment, in the order the real
 camera has them: lens blur and motion blur, exposure and white balance with a slow automatic
-loop, sensor noise, tone curve, 8 bits. Also small errors in the mounting pose and field of
+loop, sensor noise, tone curve, 8 bits. Motion blur follows from the velocities of MuJoCo's
+bodies, so nothing smears across a reset. Also small errors in the mounting pose and field of
 view. The colour camera is 69.4° × 42.5°.
 
 Training size: **212×120**, a clean half of the camera's 424×240 mode, so that the robot runs
@@ -224,6 +231,10 @@ materials of the table and objects, and slightly of the robot; table height, siz
 clutter; exposure, white balance, noise, blur; camera pose and field of view. Each has one
 range in one config, and each can be switched off, so that we can measure what it is worth.
 
+`randomize_look` draws the look of any task from `PhotorealRanges`. Sizes and places of table,
+box and clutter belong to a task: the demo environment has its own event for them. Every
+environment draws from its own dice, so what it gets does not depend on how many there are.
+
 ## How we know it is good
 
 | Question | Test | Pass |
@@ -232,7 +243,7 @@ range in one config, and each can be switched off, so that we can measure what i
 | Is the foreground right? | A grey ball and a chrome ball in each scene against a slow, many-ray reference | Mean brightness within 10% |
 | Is it fast? | Frames/s with and without background, laptop and kirby (queued) | No pass mark: reported after each step at 512 environments |
 | Does it look like our camera? | A small classifier on features of a frozen vision model tells real frames from simulated ones | Reported after each step of the work. If a step does not lower it, we find out why before the next |
-| Does it break? | 30 minutes of random resets and scene swaps | No growing memory, no empty or invalid pixels |
+| Does it break? | 30 minutes of random resets and scene swaps | No growing memory, no invalid pixels; gaps of the scans are counted |
 
 Automatic tests use a small splat room generated in code, so they need no download.
 
@@ -265,6 +276,31 @@ walks along the rays, and is now 87% of the frame. That is the price of whole ta
 has not been timed on kirby, which has to happen before a training run is planned. Robot,
 table and objects alone take 15,607 images/s on the laptop.
 
+### Measured with light, materials and camera
+
+2026-12-23, part 2 on the laptop, whole images at 512 environments, 4 rays per pixel, 128
+places, 27 materials, physics not included:
+
+| After | Images/s | GPU memory, MiB |
+|---|---|---|
+| Part 1 | 2,079 | 5,058 |
+| Main light, shadows on robot and objects | 1,412 | 5,058 |
+| Shade on the room and on objects | 1,129 | 5,580 |
+| Materials | 1,133 | 5,638 |
+| Camera | 1,089 | 5,766 |
+| Four shade rays instead of two, lamps marked by area | 858 | 5,768 |
+
+kirby, part 1 only: 15,735 images/s, 5,532 MiB.
+
+A matt grey and a chrome ball in each of the 32 places are as bright as the sum of all light
+that reaches them, within 1% on average. 25 places have a main light; the others are in the
+house scan, which has no ceiling.
+
+30 minutes at 512 environments, physics included: 23,590 resets, at most 13 in one step, and
+five swaps of all rooms, 13 s each. Memory in use stayed at 6,039 MiB, no light was invalid,
+and 0.4% of the pixels showed gaps of the scans: 0.005% while a robot is upright, more once it
+falls.
+
 ## Order of work
 
 1. The foreground trial: `raywarp` or our own kernel.
@@ -286,7 +322,8 @@ Each step ends with images to look at and numbers. The first pixel policy is the
   cannot run. Steps 1 to 4 do not wait for them.
 - **Scans of our own rooms**, three or more, when he is in the office. Until then the work runs
   on public scans under CC BY 4.0 and on generated rooms.
-- A yes to installing `raywarp` in a separate throwaway environment, for step 1.
+- A yes to `raywarp==0.4.0` as an optional extra of supermimic.
+- A look at the robot's black: does it match ours, above all the grippers?
 
 ## Decided by Oscar
 
