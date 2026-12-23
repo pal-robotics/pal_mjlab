@@ -31,7 +31,8 @@ used the same kind of camera as ours, at 108×192.
    camera has no jagged edges.
 4. **Images that transfer, then speed.** Where the two conflict, realism wins: shadows,
    reflections and materials are not cut to reach a number of images per second. Speed is
-   measured on kirby at 512 environments after each step. At most 6 GB of GPU memory.
+   measured on kirby at 512 environments after each step. At most 6 GB of GPU memory on
+   the laptop and about 8 GB on kirby (Oscar, 2026-12-23).
 5. **Scenes are data.** Moving from public scans to our own changes a folder, not code.
 6. **No forks.** Unmodified mjlab and mujoco_warp 4.2, from `pal_mjlab`.
 
@@ -290,8 +291,8 @@ places, 27 materials, physics not included:
 | Camera | 1,089 | 5,766 |
 | Four shade rays instead of two, lamps marked by area | 858 | 5,768 |
 
-kirby: part 1 15,735 images/s, 5,532 MiB; part 2 6,257 images/s, 8,088 MiB. That is over the
-6 GB of goal 4. Of the 2.3 GB more than on the laptop, 2.0 are
+kirby: part 1 15,735 images/s, 5,532 MiB; part 2 6,257 images/s, 8,088 MiB. Of the
+2.3 GB more than on the laptop, 2.0 are
 raywarp's scratch memory: it draws in chunks, sized to the GPU's cache where that holds enough
 rays for all cores, and otherwise to 2 GiB. On the laptop that is 1 robot at a time, on kirby
 105. Forced to 105, the laptop takes 2.0 GB more as well. 20 at a time would save 1.6 GB on
