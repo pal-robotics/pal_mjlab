@@ -81,7 +81,7 @@ def test_without_action_it_stands_still(env) -> None:
   _step(env, 250)
 
   term = env.action_manager.get_term("upper_body")
-  assert term.action_dim == 17
+  assert term.action_dim == 16
   joints = robot.find_joints(term.joint_names, preserve_order=True)[0]
   assert (robot.data.joint_pos - start)[:, joints].abs().max() < 0.08
   assert (robot.data.root_link_pos_w - place)[:, :2].norm(dim=1).max() < 0.05
@@ -156,7 +156,7 @@ def test_the_controller_is_told_what_the_robot_would_tell_it(env) -> None:
   spin = torch.tensor([[0.0, 0, 0, 0.1, 0.2, 0.3]], device=env.device).repeat(2, 1)
   robot.write_root_link_velocity_to_sim(spin)
   env.sim.forward()
-  velocity = torch.arange(17.0, device=env.device).repeat(2, 1) / 10
+  velocity = torch.arange(16.0, device=env.device).repeat(2, 1) / 10
 
   told = term.observe(velocity)
 
@@ -167,15 +167,26 @@ def test_the_controller_is_told_what_the_robot_would_tell_it(env) -> None:
   assert torch.allclose(down, -to_base[:, :, 2], atol=1e-5)
   assert torch.allclose(spinning, robot.data.root_link_ang_vel_b)
   for number, frame in enumerate(goal.split(38, 1)):
-    joints, speeds, rotation = frame.split([16, 16, 6], 1)
+    roll, joints, roll_speed, speeds, rotation = frame.split([1, 15, 1, 15, 6], 1)
     ahead = term.target + number * 0.02 * velocity
     assert torch.allclose(joints, ahead[:, :-1], atol=1e-5)
     assert torch.allclose(speeds, velocity[:, :-1])
+    assert not roll.any() and not roll_speed.any()
     # It is to face where it faced at the reset, upright: the first two columns.
     assert torch.allclose(rotation[:, :3], to_base[:, :, 0], atol=1e-5)
     assert torch.allclose(rotation[:, 3:], to_base[:, :, 1], atol=1e-5)
   assert not base_velocity.any()
   assert torch.allclose(height, term.target[:, -1:])
+
+
+def test_an_untrained_policy_does_not_make_it_fall(env) -> None:
+  env.reset()
+  dice = torch.Generator().manual_seed(0)
+
+  for _ in range(400):
+    env.step(torch.randn((2, env.action_manager.total_action_dim), generator=dice))
+
+  assert env.scene["robot"].data.projected_gravity_b[:, 2].max() < -0.95
 
 
 def test_another_controller_is_one_setting() -> None:

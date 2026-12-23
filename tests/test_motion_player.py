@@ -32,7 +32,8 @@ def make_library(folder) -> dict[str, np.ndarray]:
   ):
     clip = np.tile(default, (FRAMES, 1)).astype(np.float32)
     clip[:, joints.index(joint)] += 0.3 + 0.2 * np.linspace(0, 1, FRAMES)
-    order = [joints.index(j) for j in controller.goal_joint_names]
+    moved = [j for j in controller.goal_joint_names if j != "pelvis_1_joint"]
+    order = [joints.index(j) for j in moved]
     clips[name] = np.column_stack([clip[:, order], np.full(FRAMES, height)])
     clips[f"{name} as stored"] = clip
   np.save(

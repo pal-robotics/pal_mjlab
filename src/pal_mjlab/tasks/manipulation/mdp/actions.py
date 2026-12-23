@@ -39,6 +39,9 @@ class UpperBodyActionCfg(ActionTermCfg):
   entity_name: str = "robot"
   controller: str = "wbc_v2009"
   """An upper-body head of supermimic: its name in pal_kangaroo_policies, or its folder."""
+  held_joints: tuple[str, ...] = ("pelvis_1_joint",)
+  """Joints that stay as they are at a reset. The waist's roll is zero in all of the
+  controllers' motions, and moving it makes the robot fall."""
   joint_speed: float = 2.0
   """rad/s. This and the next two are the greatest in the controller's own motions."""
   height_speed: float = 0.15
@@ -72,9 +75,13 @@ class UpperBodyAction(ActionTerm):
     default = self.controller.default_joint_pos
     self._default = torch.tensor([default[name] for name in names], device=self.device)
 
-    self.joint_names = self.controller.goal_joint_names
+    goal = self.controller.goal_joint_names
+    self.joint_names = tuple(name for name in goal if name not in cfg.held_joints)
     """The joints that the action moves, in its order. The base's height is the last."""
     self._upper = self._entity.find_joints(self.joint_names, preserve_order=True)[0]
+    self._goal_joints = self._entity.find_joints(goal, preserve_order=True)[0]
+    self._moved = [goal.index(name) for name in self.joint_names]
+    self._at_reset = torch.zeros((self.num_envs, len(goal)), device=self.device)
     count = len(self.joint_names)
     speeds = [cfg.joint_speed] * count + [cfg.height_speed]
     self.max_step = torch.tensor(speeds, device=self.device) * env.step_dt
@@ -118,17 +125,18 @@ class UpperBodyAction(ActionTerm):
   def observe(self, velocity: torch.Tensor) -> torch.Tensor:
     """What the controller is told when the targets are to move at `velocity`."""
     data, ids = self._entity.data, self._joints.target_ids
+    position, speed = self._at_reset.clone(), torch.zeros_like(self._at_reset)
+    position[:, self._moved] = self.target[:, :-1]
+    speed[:, self._moved] = velocity[:, :-1]
     ahead = [
-      self.target + frame * self.controller.goal_dt * velocity
+      position + frame * self.controller.goal_dt * speed
       for frame in range(self.controller.goal_frames)
     ]
     # The first two columns of the rotation to where it is to face, seen from the base.
     rotation = [
       quat_apply_inverse(data.root_link_quat_w, axis) for axis in self._facing.unbind(1)
     ]
-    goal = [
-      part for target in ahead for part in (target[:, :-1], velocity[:, :-1], *rotation)
-    ]
+    goal = [part for joints in ahead for part in (joints, speed, *rotation)]
     return torch.cat(
       [
         data.projected_gravity_b,
@@ -146,7 +154,8 @@ class UpperBodyAction(ActionTerm):
   def _start(self, ids: torch.Tensor | slice) -> None:
     """Hold the pose and the heading that the robot has."""
     data = self._entity.data
-    self.target[ids, :-1] = data.joint_pos[ids][:, self._upper]
+    self._at_reset[ids] = data.joint_pos[ids][:, self._goal_joints]
+    self.target[ids, :-1] = self._at_reset[ids][:, self._moved]
     self.target[ids, -1] = self.cfg.stand_height
     # Not `root_link_quat_w`, which at a reset is still that of before.
     heading = yaw_quat(data.data.qpos[ids][:, data.indexing.free_joint_q_adr[3:7]])
