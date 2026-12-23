@@ -236,6 +236,7 @@ class RaywarpForeground:
     self.geom = images.seg.reshape(shape)
     self.coverage = wp.zeros(shape, dtype=wp.float32, device=self._rgba.device)
     self._ids = wp.zeros(data.nworld, dtype=wp.int32, device=self._rgba.device)
+    self._few_ids = self._ids[: max(data.nworld // 3, 1)]
     self._index = wp.to_torch(self._renderer.per_world["env.id"]).flatten()
     self._yaw = wp.to_torch(self._renderer.per_world["env.yaw"]).flatten()
     self._set_up_main_light(mj_model.light(MAIN_LIGHT).id, [m for _, m in lights])
@@ -302,10 +303,12 @@ class RaywarpForeground:
 
   def draw(self, chosen: wp.array) -> None:
     device = self._ids.device
-    # raywarp would start afresh for a list of another length, so the rest of it is holes.
-    self._ids.fill_(-1)
-    wp.copy(self._ids, chosen, count=len(chosen))
+    # raywarp works on the whole list, holes too, and starts afresh for one of another length.
+    # So there are two. Of robots that are not in step, a fifth is due at 10 Hz.
+    ids = self._few_ids if len(chosen) <= len(self._few_ids) else self._ids
+    ids.fill_(-1)
+    wp.copy(ids, chosen, count=len(chosen))
     self._data.update()
-    self._renderer.render(self._data, active=self._ids)
+    self._renderer.render(self._data, active=ids)
     size, inputs = (len(chosen), *self._rgba.shape[1:]), [self._rgba, chosen]
     wp.launch(_read_coverage, size, inputs, [self.coverage], device=device)
