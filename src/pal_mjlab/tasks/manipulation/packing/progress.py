@@ -133,8 +133,8 @@ def packing_reward(env: ManagerBasedRlEnv) -> torch.Tensor:
   return reach(env) * (1 + bring(env)) + 2 * done(env)
 
 
-def in_view(env: ManagerBasedRlEnv) -> torch.Tensor:
-  """1 if the box is inside or its centre is in the camera's picture, else 0.
+def in_picture_now(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Whether the box's centre is in the camera's picture.
 
   There need not be a camera, and what covers the box does not count.
   """
@@ -144,8 +144,12 @@ def in_view(env: ManagerBasedRlEnv) -> torch.Tensor:
     robot.data.body_link_quat_w[:, torso],
     robot.data.body_link_pos_w[:, torso],
   )
-  seen = in_picture(env.scene["box"].data.root_link_pos_w, quat, pos)
-  return (seen | inside(env)).float()
+  return in_picture(env.scene["box"].data.root_link_pos_w, quat, pos)
+
+
+def in_view(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """1 if the box is inside or in the camera's picture, else 0."""
+  return (in_picture_now(env) | inside(env)).float()
 
 
 def hard_contact(env: ManagerBasedRlEnv, limit: float = 100.0) -> torch.Tensor:

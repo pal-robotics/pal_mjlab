@@ -96,6 +96,7 @@ def test_the_groups_and_their_shapes(env) -> None:
     "where": ((ROBOTS, 8), torch.float32),
     "patches": ((ROBOTS, 448, 384), torch.float16),
     "fresh": ((ROBOTS, 1), torch.bool),
+    "in_view": ((ROBOTS, 1), torch.bool),
   }
   assert load_rl_cfg(CAMERA_TASK).obs_groups == {
     "actor": ("own",),
@@ -204,6 +205,21 @@ def test_the_box_is_where_the_policy_is_told(env) -> None:
   assert len(errors) > 20
   assert errors.median() < 1.0
   assert errors.quantile(0.9) < 3.0
+
+
+@needs_gpu
+def test_the_log_knows_which_boxes_are_in_the_picture(env) -> None:
+  known = 0
+  for seed in range(4):
+    env.reset(seed=seed)
+    drawn, named = _box_in_picture(env)
+    in_view = env.obs_buf["in_view"][:, 0]
+    assert in_view[drawn.isfinite().all(1)].all()
+    # The camera itself is mounted a little differently on every robot.
+    far = ((named < -10) | (named > named.new_tensor([222, 130]))).any(1)
+    assert not in_view[far].any()
+    known += int(far.sum())
+  assert known > 5
 
 
 @needs_gpu

@@ -246,4 +246,7 @@ def packing_camera_env_cfg(
   cfg.observations["fresh"] = ObservationGroupCfg(
     {"fresh": ObservationTermCfg(func=image_is_new)}
   )
+  cfg.observations["in_view"] = ObservationGroupCfg(
+    {"box": ObservationTermCfg(func=seen.box_in_picture)}
+  )
   return cfg

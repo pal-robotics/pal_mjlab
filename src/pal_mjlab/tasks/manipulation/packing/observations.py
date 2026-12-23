@@ -16,7 +16,11 @@ from mjlab.utils.lab_api.math import (
   yaw_quat,
 )
 
-from pal_mjlab.tasks.manipulation.packing.progress import HANDS, way_in
+from pal_mjlab.tasks.manipulation.packing.progress import (
+  HANDS,
+  in_picture_now,
+  way_in,
+)
 from pal_mjlab.tasks.manipulation.packing.scene import crate_height, crate_pose
 
 if TYPE_CHECKING:
@@ -112,3 +116,8 @@ def where(env: ManagerBasedRlEnv) -> torch.Tensor:
   """(n, 8) what a policy that sees images is also asked for while it trains: the places of
   box and crate, and the crate's turn, a tenth of it to be of the size of the others."""
   return torch.cat([box_place(env), crate_place(env), 0.1 * crate_turn(env)], 1)
+
+
+def box_in_picture(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(n, 1) only for the log: how well the network sees shows in boxes that can be seen."""
+  return in_picture_now(env)[:, None]

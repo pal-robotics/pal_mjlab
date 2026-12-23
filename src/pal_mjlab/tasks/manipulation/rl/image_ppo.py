@@ -1,5 +1,6 @@
 """PPO for policies that see, whose network also has to say where things are."""
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 import torch
@@ -28,6 +29,8 @@ class ImagePPO(PPO):
       own running spread.
     where_points: names of the points in `obs["where"]`, and the column where the x, y, z
       of each begin. How far off the network places them is logged in cm.
+    where_in_view: for some of these names, the column of `obs["in_view"]` that says whether
+      the point can be seen. The error is then also logged for these moments alone.
   """
 
   actor: ImageModel
@@ -40,13 +43,14 @@ class ImagePPO(PPO):
     storage: RolloutStorage,
     where_loss_coef: float = 1.0,
     where_points: dict[str, int] | None = None,
+    where_in_view: dict[str, int] | None = None,
     **settings,
   ) -> None:
     super().__init__(actor, critic, storage, **settings)
     # The update of rsl_rl has one place for another loss on the same batch. It is meant
     # for mirror symmetry, which recurrent policies cannot use.
     self.symmetry = _WhereLoss(
-      where_loss_coef, where_points or {}, self.num_mini_batches
+      where_loss_coef, where_points or {}, where_in_view or {}, self.num_mini_batches
     )
 
   @staticmethod
@@ -81,13 +85,20 @@ class _WhereLoss:
 
   use_mirror_loss = True
 
-  def __init__(self, coef: float, points: dict[str, int], measured: int) -> None:
+  def __init__(
+    self,
+    coef: float,
+    points: dict[str, int],
+    in_view: dict[str, int],
+    measured: int,
+  ) -> None:
     self.mirror_loss_coeff = coef
-    self.points = points
+    self.points, self.in_view = points, in_view
     self.measured = measured
     """How many minibatches of an update count for the errors: those of the first pass.
     The later passes see robots again that were just learned by heart."""
-    self.errors: dict[str, list[torch.Tensor]] = {name: [] for name in points}
+    self.batches = 0
+    self.errors: defaultdict[str, list[torch.Tensor]] = defaultdict(list)
 
   def augment_batch(self, batch: RolloutStorage.Batch, size: int) -> None:
     pass
@@ -96,21 +107,27 @@ class _WhereLoss:
     self, actor: ImageModel, batch: RolloutStorage.Batch, size: int
   ) -> torch.Tensor:
     wrong = actor.where - unpad_trajectories(batch.observations["where"], batch.masks)
-    for name, first in self.points.items():
-      if len(self.errors[name]) == self.measured:
-        continue
-      distance = wrong[..., first : first + 3].detach().norm(dim=-1)
-      self.errors[name].append(distance.median())
+    if self.batches < self.measured:
+      self._measure(100 * wrong.detach(), batch)
+    self.batches += 1
     wrong = wrong / actor.where_spread
     return F.smooth_l1_loss(wrong, torch.zeros_like(wrong), beta=0.1)
 
+  def _measure(self, wrong: torch.Tensor, batch: RolloutStorage.Batch) -> None:
+    for name, first in self.points.items():
+      distance = wrong[..., first : first + 3].norm(dim=-1)
+      self.errors[f"{name}_cm"].append(distance.median())
+      if name in self.in_view:
+        in_view = unpad_trajectories(batch.observations["in_view"], batch.masks)
+        # NaN if there is none, which `nanmean` leaves out.
+        seen = distance[in_view[..., self.in_view[name]]].nanmedian()
+        self.errors[f"{name}_in_view_cm"].append(seen)
+
   def errors_in_cm(self) -> dict[str, float]:
     """Median distances in what the last update had not yet learned from."""
-    errors = {
-      f"{name}_cm": 100 * torch.stack(medians).mean().item()
-      for name, medians in self.errors.items()
-    }
-    self.errors = {name: [] for name in self.points}
+    errors = {n: torch.stack(e).nanmean().item() for n, e in self.errors.items()}
+    self.errors.clear()
+    self.batches = 0
     return errors
 
 
@@ -145,6 +162,8 @@ class ImagePpoCfg(RslRlPpoAlgorithmCfg):
   where_loss_coef: float = 1.0
   where_points: dict[str, int] = field(default_factory=dict)
   """Points in `where` to log, by name, and the column where the x, y, z of each begin."""
+  where_in_view: dict[str, int] = field(default_factory=dict)
+  """For names in `where_points`, the column of the group `in_view`. See `ImagePPO`."""
   class_name: str = f"{ImagePPO.__module__}:{ImagePPO.__name__}"
 
 

@@ -59,6 +59,7 @@ class PointAtTheMark(VecEnv):
         "where": torch.cat([self.place, height], 1),
         "patches": self.patches,
         "fresh": self.fresh[:, None].clone(),
+        "in_view": self.place[:, :1] > 0,
       },
       batch_size=[self.num_envs],
       device=DEVICE,
@@ -92,6 +93,7 @@ def _runner(env: VecEnv, log_dir=None, **algorithm) -> ImageRunner:
   cfg = ImagePolicyCfg(logger="tensorboard", upload_model=False)
   cfg.actor.grid = GRID
   cfg.algorithm.where_points = {"mark": 0}
+  cfg.algorithm.where_in_view = {"mark": 0}
   for name, value in algorithm.items():
     setattr(cfg.algorithm, name, value)
   torch.manual_seed(0)
@@ -322,12 +324,15 @@ def test_the_logged_error_is_of_rollouts_not_yet_learned_from() -> None:
       alg.process_env_step(obs, rewards, dones, extras)
     alg.compute_returns(obs)
   measured = alg.symmetry.compute_loss
-  errors = []
+  errors, in_view = [], []
 
   def measure(actor, batch, size):
     loss = measured(actor, batch, size)
     wrong = actor.where - unpad_trajectories(batch.observations["where"], batch.masks)
-    errors.append(100 * wrong.detach().norm(dim=-1).median().item())
+    wrong = 100 * wrong.detach().norm(dim=-1)
+    shown = unpad_trajectories(batch.observations["in_view"], batch.masks)[..., 0]
+    errors.append(wrong.median().item())
+    in_view.append(wrong[shown].median().item())
     return loss
 
   alg.symmetry.compute_loss = measure
@@ -336,6 +341,8 @@ def test_the_logged_error_is_of_rollouts_not_yet_learned_from() -> None:
 
   assert len(errors) == 20
   assert losses["mark_cm"] == pytest.approx(sum(errors[:4]) / 4, rel=1e-3)
+  assert losses["mark_in_view_cm"] == pytest.approx(sum(in_view[:4]) / 4, rel=1e-3)
+  assert abs(losses["mark_in_view_cm"] - losses["mark_cm"]) > 0.1
   assert sum(errors[-4:]) < 0.9 * sum(errors[:4])
 
 
