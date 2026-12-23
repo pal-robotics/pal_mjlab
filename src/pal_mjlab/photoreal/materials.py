@@ -90,17 +90,21 @@ def dress(spec: mujoco.MjSpec) -> None:
     _unfold(spec, spec.mesh(name))
 
 
-def add_library(spec: mujoco.MjSpec, folder: Path) -> dict[str, list[str]]:
+def add_library(
+  spec: mujoco.MjSpec, folder: Path
+) -> tuple[dict[str, list[str]], list[str]]:
   """Add the materials of a folder of textures to a scene, for tables and objects to wear.
 
   Every material is a folder with colour.png, and normal.png and roughness.png if it has them.
-  library.json says what it suits ("for"), how wide one repeat of it is ("metres"), and, for
-  bare metal, "metallic".
+  library.json says what it suits ("for"), how wide one repeat of it is ("metres"), for bare
+  metal, "metallic", and, for what is sold in any colour, "dyed".
 
   Returns:
-    For each use, such as "table", the names of the materials that suit it.
+    For each use, such as "table", the names of the materials that suit it; and the names of
+    those that come in any colour.
   """
   uses: dict[str, list[str]] = {}
+  dyed = []
   library = json.loads((folder / "library.json").read_text())
   for name, about in library.items():
     if name.startswith("_"):
@@ -122,7 +126,9 @@ def add_library(spec: mujoco.MjSpec, folder: Path) -> dict[str, list[str]]:
         material.textures[role] = texture
     for use in about["for"]:
       uses.setdefault(use, []).append(material.name)
-  return uses
+    if about.get("dyed"):
+      dyed.append(material.name)
+  return uses, dyed
 
 
 def _add_texture(

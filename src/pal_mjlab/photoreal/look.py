@@ -51,7 +51,7 @@ def look(cfg: LookCfg) -> np.ndarray:
   spot = environments % camera.pool.num_spots
   heading = torch.multinomial(camera.pool.clear_headings[spot].float(), 1).flatten()
   camera.place(environments, spot, heading * 2 * np.pi / HEADINGS, scene.env_origins)
-  for use, name in (("table", "table/wood"), ("box", "cube/paint")) if textures else ():
+  for use, name in (("table", "table/top"), ("box", "box/paint")) if textures else ():
     choice = camera.materials[use]
     like = choice[torch.randint(len(choice), (count, 1), device=device)]
     changed = torch.tensor([sim.mj_model.material(name).id], device=device)

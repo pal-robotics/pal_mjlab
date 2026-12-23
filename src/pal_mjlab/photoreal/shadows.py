@@ -181,6 +181,15 @@ def _turn(cameras: Cameras, i: wp.int32) -> wp.quat:
   return wp.quat_from_axis_angle(wp.vec3(0.0, 0.0, 1.0), cameras.yaw[i])
 
 
+@wp.func
+def _towards_light(lights: RoomLights, cameras: Cameras, i: wp.int32) -> wp.vec3:
+  """Where the main light is, in the world."""
+  towards = cameras.towards[i]
+  if wp.length_sq(towards) == 0.0:
+    towards = lights.towards[cameras.spot[i]]
+  return wp.quat_rotate_inv(_turn(cameras, i), towards)
+
+
 @wp.kernel
 def _find_surfaces(
   images: Panoramas,
@@ -271,7 +280,7 @@ def _aim(
     spot = cameras.spot[i]
     if lights.angle[spot] <= 0.0:
       return
-    towards = wp.quat_rotate_inv(_turn(cameras, i), lights.towards[spot])
+    towards = _towards_light(lights, cameras, i)
     share = (wp.float32(place) + 0.5) / wp.float32(_TILE * _TILE)
     out = wp.tan(0.5 * lights.angle[spot]) * wp.sqrt(share)
     turn = wp.float32(place) * _GOLDEN
@@ -328,7 +337,7 @@ def _gather(
     if root[geom[i, ray]] == root[own] and not casts[own]:
       blocked = False
   if k == 0:
-    towards = wp.quat_rotate_inv(_turn(cameras, i), lights.towards[spot])
+    towards = _towards_light(lights, cameras, i)
     cosine = wp.max(wp.dot(towards, normals[i, ray]), 0.0)
     lit = wp.where(blocked and away[i, ray] < _LIGHT_REACH, 0.0, cosine)
     light[i, ray] = wp.vec2(lit, cosine)

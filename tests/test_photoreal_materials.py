@@ -130,11 +130,11 @@ def test_each_environment_can_have_its_own_materials(tmp_path) -> None:
   for name, tint in {"red": [1, 0, 0], "blue": [0, 0, 1]}.items():
     (tmp_path / name).mkdir()
     Image.fromarray(np.uint8(checks * tint)).save(tmp_path / name / "colour.png")
-    library[name] = {"for": ["table"], "metres": 0.4}
+    library[name] = {"for": ["table"], "metres": 0.4, "dyed": name == "blue"}
   (tmp_path / "library.json").write_text(json.dumps(library))
 
   spec = mujoco.MjSpec()
-  uses = add_library(spec, tmp_path)
+  uses, dyed = add_library(spec, tmp_path)
   spec.add_material(name="matt", rgba=[1, 1, 1, 1], roughness=1, specular=0)
   spec.add_material(name="unused glass", rgba=[1, 1, 1, 0.2])
   spec.worldbody.add_geom(
@@ -161,6 +161,7 @@ def test_each_environment_can_have_its_own_materials(tmp_path) -> None:
   assert re.search(r"transparency +off", str(film._renderer.explain()))
   red, plain, blue = film.linear.numpy()[:, 16:48, 16:48]
 
+  assert dyed == ["photoreal_blue"]
   assert red[..., 0].mean() > 5 * red[..., 2].mean()
   assert blue[..., 2].mean() > 5 * blue[..., 0].mean()
   assert plain.std() < 0.05

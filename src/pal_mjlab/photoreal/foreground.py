@@ -37,19 +37,26 @@ class Foreground(Protocol):
     index: torch.Tensor,
     yaw: torch.Tensor,
     strength: torch.Tensor,
+    towards: torch.Tensor | None = None,
   ) -> None:
     """Light these environments with one of the lights, turned about the vertical (radians).
 
-    `strength` multiplies the main light; 1 leaves it as it was found.
+    `strength` multiplies the main light; 1 leaves it as it was found. `towards`
+    (len(env_ids), 3) is where it is before the turn, if that is somewhere else.
     """
     ...
 
   def set_materials(
-    self, env_ids: torch.Tensor, changed: torch.Tensor, like: torch.Tensor
+    self,
+    env_ids: torch.Tensor,
+    changed: torch.Tensor,
+    like: torch.Tensor,
+    tint: torch.Tensor | None = None,
   ) -> None:
     """Make materials of the model look like others in these environments.
 
     `changed` are (m,) numbers of materials, `like` (len(env_ids), m), none see-through.
+    `tint` (len(env_ids), m, 3) multiplies their colours.
     """
     ...
 
@@ -258,10 +265,13 @@ class RaywarpForeground:
     index: torch.Tensor,
     yaw: torch.Tensor,
     strength: torch.Tensor,
+    towards: torch.Tensor | None = None,
   ) -> None:
     self._index[env_ids] = index.to(self._index.dtype)
     self._yaw[env_ids] = yaw.to(self._yaw.dtype)
-    x, y, z = self._towards[index.long()].unbind(1)
+    if towards is None:
+      towards = self._towards[index.long()]
+    x, y, z = towards.unbind(1)
     c, s = torch.cos(yaw), torch.sin(yaw)
     # raywarp wants the way the light travels, not where it comes from.
     travels = -torch.stack([c * x - s * y, s * x + c * y, z], 1)
@@ -271,10 +281,18 @@ class RaywarpForeground:
     self._light_strength[env_ids] = strength.to(torch.float32)
 
   def set_materials(
-    self, env_ids: torch.Tensor, changed: torch.Tensor, like: torch.Tensor
+    self,
+    env_ids: torch.Tensor,
+    changed: torch.Tensor,
+    like: torch.Tensor,
+    tint: torch.Tensor | None = None,
   ) -> None:
+    where = (env_ids[:, None], changed[None])
     for own, looks in self._looks:
-      own[env_ids[:, None], changed[None]] = looks[like]
+      own[where] = looks[like]
+    if tint is not None:
+      colour = wp.to_torch(self._model.mat_rgba)
+      colour[(*where, slice(3))] = (colour[(*where, slice(3))] * tint).clamp(max=1)
 
   def draw(self, active: wp.array) -> None:
     device = self._ids.device

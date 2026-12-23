@@ -215,6 +215,8 @@ class EnvRooms:
     """Turns the simulation into the room, radians about the vertical."""
     self.origin = wp.zeros(num_envs, dtype=wp.vec3, device=device)
     """The point of the world that lands on the spot: on the floor, under the camera."""
+    self.towards = wp.zeros(num_envs, dtype=wp.vec3, device=device)
+    """Where the main light is, in the room. Zeros: where it was found."""
 
 
 def draw_room(
@@ -249,6 +251,7 @@ def draw_room(
   cameras = Cameras()
   cameras.spot_points = pool.spot_points
   cameras.spot, cameras.yaw, cameras.origin = rooms.spot, rooms.yaw, rooms.origin
+  cameras.towards = rooms.towards
   cameras.position, cameras.rotation, cameras.fovy = cam_pos, cam_mat, fovy
   shown = [pool.panoramas, cameras]
   coverage, device = foreground.coverage, out.device
@@ -589,6 +592,7 @@ class Cameras:
   spot: wp.array[wp.int32]
   yaw: wp.array[wp.float32]
   origin: wp.array[wp.vec3]
+  towards: wp.array[wp.vec3]
   position: wp.array[wp.vec3]
   rotation: wp.array[wp.mat33]
   fovy: wp.array[wp.float32]

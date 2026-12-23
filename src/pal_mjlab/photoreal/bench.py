@@ -62,7 +62,7 @@ def bench(cfg: BenchCfg) -> dict:
   device, num_envs = cfg.device, cfg.num_envs
   scene = Scene(manipulation_scene_cfg(num_envs), device)
   TORSO_D435I.add_to(scene.spec)
-  uses = add_library(scene.spec, Path(cfg.textures)) if cfg.textures else {}
+  uses, _ = add_library(scene.spec, Path(cfg.textures)) if cfg.textures else ({}, [])
   # Room for the contacts of a robot that stands still; nothing is stepped here.
   sim_cfg = SimulationCfg(nconmax=100, njmax=500)
   sim = Simulation(num_envs, sim_cfg, scene.compile(), device)
@@ -85,9 +85,9 @@ def bench(cfg: BenchCfg) -> dict:
   )
   if uses:
     tables = torch.tensor([sim.mj_model.material(n).id for n in uses["table"]])
-    wood = torch.tensor([sim.mj_model.material("table/wood").id], device=device)
+    top = torch.tensor([sim.mj_model.material("table/top").id], device=device)
     foreground.set_materials(
-      everyone, wood, tables.to(device)[everyone % len(tables)][:, None]
+      everyone, top, tables.to(device)[everyone % len(tables)][:, None]
     )
   active = wp.ones(num_envs, dtype=wp.int32, device=device)
 

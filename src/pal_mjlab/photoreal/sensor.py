@@ -1,5 +1,6 @@
 """A camera for mjlab scenes that sees the simulation inside scanned rooms."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from mjlab.sensor import Sensor, SensorCfg
 
 from pal_mjlab.photoreal.camera_model import CameraModel
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I, CameraMount
+from pal_mjlab.photoreal.dice import EnvDice
 from pal_mjlab.photoreal.light import PEAK
 from pal_mjlab.photoreal.materials import add_library
 from pal_mjlab.photoreal.motion import PixelMotion
@@ -39,8 +41,8 @@ class PhotorealCameraCfg(SensorCfg):
   """A folder of textures that tables and objects can wear, as `add_library` reads it."""
   period: float = 0.04
   """Seconds between images; 0 draws at every step."""
-  seed: int = 0
-  """Of the camera's noise."""
+  seed: int | None = None
+  """Of the camera's noise and of what each environment draws. None is torch's own."""
   foreground: "Callable[..., Foreground] | None" = None
   """What draws the simulation. None is `RaywarpForeground`."""
 
@@ -67,6 +69,7 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self.camera_id = -1
     self._foreground: Foreground | None = None
     self._uses: dict[str, list[str]] = {}
+    self._dyed: list[str] = []
     self.materials: dict[str, torch.Tensor] = {}
     """For each use, such as "table", the numbers of the materials that suit it."""
 
@@ -74,7 +77,7 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     del entities
     self.cfg.mount.add_to(scene_spec)
     if self.cfg.textures:
-      self._uses = add_library(scene_spec, Path(self.cfg.textures))
+      self._uses, self._dyed = add_library(scene_spec, Path(self.cfg.textures))
 
   def initialize(
     self,
@@ -96,6 +99,10 @@ class PhotorealCamera(Sensor[PhotorealImages]):
       for use, names in self._uses.items()
     }
 
+    self.dyed = torch.zeros(mj_model.nmat, dtype=torch.bool, device=device)
+    """Which materials come in any colour."""
+    self.dyed[[mj_model.material(name).id for name in self._dyed]] = True
+
     num_envs = self._data.nworld
     self.pool = RoomPool(self.cfg.packs, self.cfg.num_spots, device)
     self.rooms = EnvRooms(num_envs, device)
@@ -103,7 +110,9 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self._linear = wp.zeros(shape, dtype=wp.vec3h, device=device)
     self._images = wp.zeros(shape, dtype=wp.uint32, device=device)
     size = (mount.height, mount.width)
-    self.model = CameraModel(num_envs, device, self.cfg.seed)
+    seed = torch.initial_seed() if self.cfg.seed is None else self.cfg.seed
+    self.dice = EnvDice(num_envs, device, seed)
+    self.model = CameraModel(num_envs, device, seed % 2**31)
     self.room_distance: wp.array | None = None
     scene = (mj_model, self._model, self._data)
     self._shadows = SceneShadows(*scene, *size)
@@ -115,7 +124,11 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     # What `place` asked for, until the next image shows where the robot really is.
     self._heading = torch.zeros(num_envs, device=device)
     self._floor = torch.zeros(num_envs, device=device)
+    self._strength = torch.ones(num_envs, device=device)
+    self._turn = torch.zeros((num_envs, 2), device=device)
+    self._found: dict[str, torch.Tensor] = {}
     self._to_place = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    self._to_light = torch.ones(num_envs, dtype=torch.bool, device=device)
     self._half_step = 0.5 * mj_model.opt.timestep
     self._started = False
 
@@ -131,7 +144,6 @@ class PhotorealCamera(Sensor[PhotorealImages]):
       self._foreground = build(
         self._mj_model, self._model, self._data, self.cfg.mount, self.pool.lights
       )
-      self._light(torch.arange(self._data.nworld, device=self._device))
     return self._foreground
 
   @property
@@ -158,11 +170,38 @@ class PhotorealCamera(Sensor[PhotorealImages]):
       self._floor[env_ids] = env_origins[env_ids, 2]
     self._to_place[env_ids] = True
 
+  def set_main_light(
+    self, env_ids: torch.Tensor, strength: torch.Tensor, turn: torch.Tensor
+  ) -> None:
+    """Change the main light of the room, from the next image on.
+
+    Args:
+      strength: (len(env_ids),) what it is multiplied with, except in the scanned room.
+      turn: (len(env_ids), 2) radians to the left and upwards, for the shadows too.
+    """
+    self._strength[env_ids] = strength
+    self._turn[env_ids] = turn
+    self._to_light[env_ids] = True
+
+  def find_materials(self, pattern: str) -> torch.Tensor:
+    """The numbers of the model's materials whose whole name matches."""
+    if pattern not in self._found:
+      names = [self._mj_model.material(i).name for i in range(self._mj_model.nmat)]
+      found = [i for i, name in enumerate(names) if re.fullmatch(pattern, name)]
+      if not found:
+        raise ValueError(f"no material matches '{pattern}': there are {names}")
+      self._found[pattern] = torch.tensor(found, device=self._device)
+    return self._found[pattern]
+
   def set_materials(
-    self, env_ids: torch.Tensor, changed: torch.Tensor, like: torch.Tensor
+    self,
+    env_ids: torch.Tensor,
+    changed: torch.Tensor,
+    like: torch.Tensor,
+    tint: torch.Tensor | None = None,
   ) -> None:
     """Make materials look like others in these environments, as in `Foreground`."""
-    self.foreground.set_materials(env_ids, changed, like)
+    self.foreground.set_materials(env_ids, changed, like, tint)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)
@@ -188,6 +227,7 @@ class PhotorealCamera(Sensor[PhotorealImages]):
           "add randomize_room to the reset events"
         )
       self._place_now(torch.nonzero(due & self._to_place).flatten())
+      self._light_now(torch.nonzero(due & self._to_light).flatten())
       wp.to_torch(self._active)[:] = due.to(torch.int32)
       self.foreground.draw(self._active)
       cameras, self.room_distance = draw_room(
@@ -224,18 +264,30 @@ class PhotorealCamera(Sensor[PhotorealImages]):
       [position[:, :2], self._floor[env_ids, None]], 1
     )
     self._to_place[env_ids] = False
-    if self._foreground is not None:
-      self._light(env_ids)
+    self._to_light[env_ids] = True
 
-  def _light(self, env_ids: torch.Tensor) -> None:
+  def _light_now(self, env_ids: torch.Tensor) -> None:
     """Light the simulation with the room.
 
     A room's yaw turns the simulation into the room, so the light turns the other way.
     """
-    assert self._foreground is not None
-    spot = wp.to_torch(self.rooms.spot)[env_ids].clamp(min=0)
-    yaw = wp.to_torch(self.rooms.yaw)[env_ids]
-    self._foreground.set_environment(env_ids, spot, -yaw, torch.ones_like(yaw))
+    if len(env_ids) == 0:
+      return
+    spot = wp.to_torch(self.rooms.spot)[env_ids]
+    yaw, turn = wp.to_torch(self.rooms.yaw)[env_ids], self._turn[env_ids]
+    x, y, z = wp.to_torch(self.pool.light_table.towards)[spot.long()].unbind(1)
+    left, up = torch.atan2(y, x) + turn[:, 0], torch.asin(z.clamp(-1, 1))
+    # Up to straight above, and not under the table's horizon unless it was there.
+    up = torch.minimum(up + turn[:, 1], torch.full_like(up, torch.pi / 2))
+    up = torch.maximum(up, torch.minimum(torch.asin(z.clamp(-1, 1)), up * 0 + 0.09))
+    level = torch.cos(up)
+    towards = torch.stack(
+      [level * torch.cos(left), level * torch.sin(left), torch.sin(up)], 1
+    )
+    wp.to_torch(self.rooms.towards)[env_ids] = towards
+    strength = self._strength[env_ids]
+    self.foreground.set_environment(env_ids, spot, -yaw, strength, towards)
+    self._to_light[env_ids] = False
 
 
 def randomize_room(
@@ -248,8 +300,9 @@ def randomize_room(
     env_ids = torch.arange(env.num_envs, device=env.device)
   if len(env_ids) == 0:
     return
-  clear = camera.pool.clear_headings
-  spot = torch.randint(camera.pool.num_spots, (len(env_ids),), device=env.device)
-  heading = torch.multinomial(clear[spot].float(), 1).flatten()
-  turn = heading + torch.rand(len(env_ids), device=env.device) - 0.5
+  which, where, aside = camera.dice.roll(env_ids, 3).unbind(1)
+  spot = (which * camera.pool.num_spots).long()
+  clear = camera.pool.clear_headings[spot].cumsum(1)
+  heading = (clear > (where * clear[:, -1])[:, None]).int().argmax(1)
+  turn = heading + aside - 0.5
   camera.place(env_ids, spot, turn * 2 * np.pi / HEADINGS, env.scene.env_origins)

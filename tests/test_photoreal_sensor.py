@@ -51,10 +51,10 @@ class NoForeground:
     self.normal = wp.zeros(shape, dtype=wp.vec3h, device=DEVICE)
     self.geom = wp.full(shape, -1, dtype=wp.int32, device=DEVICE)
 
-  def set_environment(self, env_ids, index, yaw, strength) -> None:
+  def set_environment(self, env_ids, index, yaw, strength, towards) -> None:
     pass
 
-  def set_materials(self, env_ids, changed, like) -> None:
+  def set_materials(self, env_ids, changed, like, tint) -> None:
     pass
 
   def draw(self, active) -> None:
@@ -93,6 +93,7 @@ def _make_env(
   ball=False,
   room=True,
   turned=False,
+  look=None,
 ):
   """A head that floats at camera height, 50 Hz control over 200 Hz physics."""
   entities = {
@@ -134,6 +135,8 @@ def _make_env(
   )
   if not room:
     del cfg.events["room"]
+  if look is not None:
+    cfg.events["look"] = look
   if turned:  # after the room was chosen, as another task may do it
     anywhere = {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (-np.pi, np.pi)}
     cfg.events["turn"] = EventTermCfg(
