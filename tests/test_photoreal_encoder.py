@@ -7,7 +7,7 @@ import pytest
 import torch
 from pal_mjlab.photoreal.encoder import PatchEncoder
 
-_WEIGHTS = next(
+WEIGHTS = next(
   (
     folder / "backbones/dinov3_vits16"
     for folder in Path(__file__).resolve().parents
@@ -18,19 +18,19 @@ _WEIGHTS = next(
 """With `comparison.npz`: four pictures and the features on which DINOv3 was compared."""
 
 pytestmark = pytest.mark.skipif(
-  not torch.cuda.is_available() or _WEIGHTS is None,
+  not torch.cuda.is_available() or WEIGHTS is None,
   reason="needs a GPU and the weights of DINOv3",
 )
 
 
 @pytest.fixture(scope="module")
 def encoder() -> PatchEncoder:
-  return PatchEncoder(_WEIGHTS, device="cuda:0")
+  return PatchEncoder(WEIGHTS, device="cuda:0")
 
 
 @pytest.fixture(scope="module")
 def comparison() -> tuple[torch.Tensor, torch.Tensor]:
-  stored = np.load(_WEIGHTS / "comparison.npz")
+  stored = np.load(WEIGHTS / "comparison.npz")
   return tuple(torch.from_numpy(stored[k]).cuda() for k in ("rgb", "features"))
 
 
