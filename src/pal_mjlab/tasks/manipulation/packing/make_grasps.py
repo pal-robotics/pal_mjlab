@@ -219,7 +219,7 @@ class GraspMaker:
     start_at(env, everyone, over, everyone)
     self._wait(60, grippers=1.0)
     speed = env.sim.data.qvel[:, self.box.indexing.free_joint_v_adr]
-    lies = (speed[:, :3].norm(dim=1) < 0.02) & (speed[:, 3:].norm(dim=1) < 0.2)
+    lies = (speed[:, :3].norm(dim=1) < 0.005) & (speed[:, 3:].norm(dim=1) < 0.05)
     good = inside(env) & lies & ~touched(env) & self._stands()
     return StartStates.capture(env, everyone, KINDS.index("inside")), good
 
