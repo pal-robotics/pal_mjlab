@@ -4,12 +4,17 @@ import pytest
 import torch
 from conftest import get_test_device
 from mjlab.envs import ManagerBasedRlEnv
+from mjlab.utils.lab_api.math import quat_apply, quat_mul
+from packing_env import packing_env_cfg
 from pal_mjlab.tasks.manipulation.mdp.actions import (
   GripperActionCfg,
   action_target,
   hold_still,
 )
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
+from pal_mjlab.tasks.manipulation.packing.scene import SCENE_FIELDS, PackingRanges
+from pal_mjlab.tasks.manipulation.packing.starts import StartStates, start_at
+from test_eurobox import unpainted
 from test_upper_body_action import standing_env_cfg
 
 pytestmark = pytest.mark.skipif(
@@ -118,3 +123,132 @@ def test_a_restored_command_is_used_once(standing) -> None:
   assert term.target.tolist() == [pytest.approx([0.07] * 2), pytest.approx([0.01] * 2)]
   standing.action_manager.reset(ids)
   assert term.target.cpu() == pytest.approx(0.07)
+
+
+@pytest.fixture(scope="module")
+def packing():
+  cfg = packing_env_cfg(4, PackingRanges(box_short=(0.04, 0.055)))
+  cfg.actions["grippers"] = GripperActionCfg()
+  with unpainted():
+    env = ManagerBasedRlEnv(cfg, get_test_device())
+  yield env
+  env.close()
+
+
+GIVERS, TAKERS = [0, 1], [3, 2]
+
+
+@pytest.fixture(scope="module")
+def held(packing) -> tuple[StartStates, torch.Tensor, torch.Tensor]:
+  """Two robots with a box in the left hand, all moving, and where box and joints of the
+  same robots were a second later."""
+  packing.reset(seed=0)
+  robot, box = packing.scene["robot"], packing.scene["box"]
+  hand = robot.find_bodies("gripper_left_grasping_link")[0]
+  action = torch.zeros((4, 18))
+  action[:, -2] = -1.0
+  # Its long side goes across the hand, whose x points out of it and y to a finger.
+  ahead, across = torch.tensor(
+    [[[0.005, 0, 0]], [[0, -(0.5**0.5), 0]]], device=packing.device
+  )
+  turn = torch.cat([across.new_full((1, 1), 0.5**0.5), across], 1).repeat(4, 1)
+  for _ in range(40):  # The box stays in place until the fingers have it.
+    place, quat = robot.data.body_link_pose_w[:, hand].squeeze(1).split([3, 4], 1)
+    place = place + quat_apply(quat, ahead.repeat(4, 1))
+    box.write_root_link_pose_to_sim(torch.cat([place, quat_mul(quat, turn)], 1))
+    box.write_root_link_velocity_to_sim(torch.zeros((4, 6), device=packing.device))
+    packing.step(action)
+  _move(packing, 20, seed=1)
+  states = StartStates.capture(packing, _ids(packing, GIVERS))
+  _move(packing, 50, seed=2)
+  away = box.data.root_link_pos_w - robot.data.body_link_pos_w[:, hand].squeeze(1)
+  assert (away.norm(dim=1) < 0.03).all()
+  return states, *_places(packing, GIVERS)
+
+
+def _ids(env, numbers: list[int]) -> torch.Tensor:
+  return torch.tensor(numbers, device=env.device)
+
+
+def _move(env, steps: int, seed: int) -> None:
+  """Everyone moves alike, with the left hand closed."""
+  dice = torch.Generator().manual_seed(seed)
+  for _ in range(steps):
+    action = torch.randn((1, 18), generator=dice).repeat(env.num_envs, 1).clamp(-1, 1)
+    action[:, -2] = -1.0
+    env.step(action)
+
+
+def _places(env, robots: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+  """The box from the robot's origin, and the joints."""
+  box = env.scene["box"].data.root_link_pos_w - env.scene.env_origins
+  return box[robots].clone(), env.scene["robot"].data.joint_pos[robots].clone()
+
+
+def _taken_over(env, held, with_commands: bool) -> tuple[float, float]:
+  """How far others that go on from these states end from the first: the box in metres,
+  and the joints in radians."""
+  states, box, joints = held
+  env.reset()
+  takers = _ids(env, TAKERS)
+  start_at(env, takers, states, torch.arange(2, device=env.device))
+  if not with_commands:
+    env.scene.reset(takers)
+    env.action_manager.reset(takers)
+  _move(env, 50, seed=2)
+  other_box, other_joints = _places(env, TAKERS)
+  return (
+    (box - other_box).norm(dim=1).max().item(),
+    (joints - other_joints).abs().max().item(),
+  )
+
+
+def test_a_state_goes_on_as_if_nothing_happened(packing, held) -> None:
+  box, joints = _taken_over(packing, held, with_commands=True)
+  assert box < 0.002
+  assert joints < 0.02
+
+
+def test_without_targets_the_box_slips(packing, held) -> None:
+  box, joints = _taken_over(packing, held, with_commands=False)
+  assert box > 0.02
+  assert joints > 0.05
+
+
+def _everything(env, robots: list[int]) -> dict[str, torch.Tensor]:
+  """All that a reset may change of these robots."""
+  data, model, everyone = env.sim.data, env.sim.model, _ids(env, robots)
+  fields = (*SCENE_FIELDS, "body_mass", "body_inertia", "body_subtreemass")
+  return {
+    **{name: getattr(model, name)[robots].clone() for name in fields},
+    **{name: getattr(data, name)[robots].clone() for name in ("qpos", "qvel")},
+    **{k: v.clone() for k, v in StartStates.capture(env, everyone).values.items()},
+  }
+
+
+def test_restoring_some_leaves_the_others_alone(packing, held) -> None:
+  packing.reset()
+  _move(packing, 10, seed=3)
+  before = _everything(packing, [0, 2])
+  start_at(packing, _ids(packing, [1, 3]), held[0], _ids(packing, [0, 0]))
+  after = _everything(packing, [0, 2])
+  for name, value in before.items():
+    assert torch.equal(value, after[name]), name
+
+
+def test_the_whole_scene_comes_along(packing, held) -> None:
+  """Table, crate and box too: their sizes, masses, frictions and places."""
+  packing.reset()
+  taker = _ids(packing, [2])
+  start_at(packing, taker, held[0], _ids(packing, [1]))
+  again = StartStates.capture(packing, taker)
+  assert len(again) == 1
+  for name, value in held[0].values.items():
+    assert torch.allclose(again.values[name][0], value[1], atol=1e-5), name
+
+
+def test_states_are_the_same_from_a_file(held, tmp_path) -> None:
+  held[0].save(tmp_path / "new" / "states.pt")
+  again = StartStates.load(tmp_path / "new" / "states.pt", get_test_device())
+  assert again.values.keys() == held[0].values.keys()
+  assert all(torch.equal(again.values[k], v) for k, v in held[0].values.items())
