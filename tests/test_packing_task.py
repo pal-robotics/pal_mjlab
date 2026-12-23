@@ -213,9 +213,9 @@ def test_the_exported_file_says_what_goes_in_and_out(env, tmp_path) -> None:
     [float(value) for value in told[f"action_{name}"]]
     for name in ("low", "high", "max_speeds")
   )
-  assert low == pytest.approx([-2.0] * 15 + [-0.15] + [0.0] * 2)
-  assert high == pytest.approx([2.0] * 15 + [0.15] + [0.07] * 2)
-  assert fastest == pytest.approx([2.0] * 15 + [0.15] + [0.14] * 2)
+  assert low == pytest.approx([-1.0] * 15 + [-0.15] + [0.0] * 2)
+  assert high == pytest.approx([1.0] * 15 + [0.15] + [0.07] * 2)
+  assert fastest == pytest.approx([1.0] * 15 + [0.15] + [0.14] * 2)
 
   seen = TensorDict(dict(env.obs_buf), batch_size=[env.num_envs])[:1]
   with torch.no_grad():

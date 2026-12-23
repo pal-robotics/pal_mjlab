@@ -67,6 +67,9 @@ if TYPE_CHECKING:
 
 _MOVED = ("pelvis_[12]_joint", "arm_.*", r"leg_(left|right)_(1|2|3|length|4|5)_joint")
 """The joints with a motor, without the grippers."""
+_JOINT_SPEED = 1.0
+"""rad/s. The hands need about a second to the box. At 2 rad/s the same noise moves them
+twice as far, and there are 5 to 15 mm to each side of the box in the open fingers."""
 
 
 class Starts(StartSampler):
@@ -182,7 +185,10 @@ def packing_env_cfg(
       "critic": ObservationGroupCfg({**own, **state}),
       "where": ObservationGroupCfg({"where": ObservationTermCfg(func=seen.where)}),
     },
-    actions={"upper_body": UpperBodyActionCfg(), "grippers": GripperActionCfg()},
+    actions={
+      "upper_body": UpperBodyActionCfg(joint_speed=_JOINT_SPEED),
+      "grippers": GripperActionCfg(),
+    },
     events=events,
     rewards={
       "packing": RewardTermCfg(func=packing_reward, weight=1.0),
