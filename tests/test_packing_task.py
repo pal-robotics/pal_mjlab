@@ -268,3 +268,16 @@ def test_packing_ends_the_episode_as_a_time_out(env) -> None:
 
   packed = env.termination_manager.get_term("packed")
   assert packed.all() and time_outs[packed].all() and not terminated.any()
+
+
+def test_commands_stay_within_what_the_actions_take(env) -> None:
+  env.reset(seed=0)
+  wrapped = RslRlVecEnvWrapper(env)
+  runner = load_runner_cls(TASK)(
+    wrapped, asdict(load_rl_cfg(TASK)), device=get_test_device()
+  )
+  actor = runner.alg.get_policy()
+  with torch.no_grad():
+    actions = actor(wrapped.get_observations(), stochastic_output=True)
+  assert actions.abs().max() <= 1
+  assert actor.output_std.mean().item() == pytest.approx(0.3, abs=0.02)

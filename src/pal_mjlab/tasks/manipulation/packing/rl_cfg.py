@@ -2,7 +2,25 @@
 
 from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
-from pal_mjlab.tasks.manipulation.rl.image_ppo import ImagePolicyCfg, ImagePpoCfg
+from pal_mjlab.tasks.manipulation.rl.bounded_commands import BoundedCommands
+from pal_mjlab.tasks.manipulation.rl.image_ppo import (
+  ImageModelCfg,
+  ImagePolicyCfg,
+  ImagePpoCfg,
+)
+
+WITHIN_LIMITS = {
+  "class_name": f"{BoundedCommands.__module__}:{BoundedCommands.__name__}",
+  "init_std": 0.3,
+}
+"""Commands from -1 to 1, which is all that our actions take.
+
+With a Gaussian, half of the arms' and 70 % of the grippers' commands lay beyond that after
+400 updates, where no noise reaches the robot, and the grippers stayed closed for good.
+
+A script that closes the hand around a box on the table and raises it, and that corrects
+its drift, lifts as many boxes with a noise of 0.3 as with none, at 1 rad/s.
+"""
 
 
 def packing_state_ppo_cfg() -> RslRlOnPolicyRunnerCfg:
@@ -12,17 +30,13 @@ def packing_state_ppo_cfg() -> RslRlOnPolicyRunnerCfg:
       hidden_dims=(512, 256, 128),
       activation="elu",
       obs_normalization=True,
-      distribution_cfg={
-        "class_name": "GaussianDistribution",
-        "init_std": 1.0,
-        "std_type": "scalar",
-      },
+      distribution_cfg=dict(WITHIN_LIMITS),
     ),
     critic=RslRlModelCfg(
       hidden_dims=(512, 256, 128), activation="elu", obs_normalization=True
     ),
     algorithm=RslRlPpoAlgorithmCfg(
-      entropy_coef=0.005,
+      entropy_coef=0.002,
       num_learning_epochs=5,
       num_mini_batches=4,
       learning_rate=1.0e-3,
@@ -44,6 +58,7 @@ def packing_state_ppo_cfg() -> RslRlOnPolicyRunnerCfg:
 def packing_camera_ppo_cfg() -> ImagePolicyCfg:
   true_state = packing_state_ppo_cfg().algorithm
   return ImagePolicyCfg(
+    actor=ImageModelCfg(distribution_cfg=dict(WITHIN_LIMITS)),
     algorithm=ImagePpoCfg(
       gamma=true_state.gamma,
       lam=true_state.lam,
