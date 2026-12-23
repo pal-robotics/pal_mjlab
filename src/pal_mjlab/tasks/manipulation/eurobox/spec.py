@@ -39,7 +39,7 @@ def eurobox_weight(height: float) -> float:
 
 
 def eurobox_spec(
-  height: float = 0.24, design: Design = "panelled", with_label: bool = True
+  height: float = 0.24, design: Design = "ribbed", with_label: bool = True
 ) -> mujoco.MjSpec:
   """One crate that can be moved. Its origin is the middle of its underside.
 

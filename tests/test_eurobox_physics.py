@@ -34,7 +34,7 @@ def _unpainted():
 
 
 every_crate = pytest.mark.parametrize(
-  ("design", "height"), [(DESIGNS[0], 0.24), (DESIGNS[1], 0.12)]
+  ("design", "height"), [*((design, 0.24) for design in DESIGNS), ("ribbed", 0.12)]
 )
 
 

@@ -10,9 +10,9 @@ from typing import Literal, NamedTuple, get_args
 
 import numpy as np
 
-Design = Literal["panelled", "ribbed"]
+Design = Literal["ribbed", "panelled"]
 DESIGNS: tuple[Design, ...] = get_args(Design)
-"""Smooth panels and a handle on every side, or thin ribs and handles on the short sides."""
+"""Thin ribs and handles on the short sides, or smooth panels and a handle on every side."""
 
 LENGTH, WIDTH = 0.6, 0.4  # (c)
 INNER_LENGTH, INNER_WIDTH = 0.5685, 0.3685  # (c)
