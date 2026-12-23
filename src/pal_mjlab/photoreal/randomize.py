@@ -124,6 +124,7 @@ def randomize_look(
   fields.cam_quat[env_ids, k] = quat_mul(quat.expand_as(tilt), tilt)
   fields.cam_fovy[env_ids, k] = fovy * numbers.evenly(ranges.zoom)
 
+  looks = []
   for pattern, use in (materials or {}).items():
     changed = camera.find_materials(pattern)
     draw = camera.dice.roll(env_ids, 5 * len(changed)).view(len(env_ids), -1, 5)
@@ -137,7 +138,13 @@ def randomize_look(
     if use and ranges.colour != UNCHANGED.colour:
       dyed = camera.dyed[like][..., None]
       tint = torch.where(dyed, tint * _any_colour(draw[..., 2:]), tint)
-    camera.set_materials(env_ids, changed, like, tint.expand(-1, -1, 3))
+    looks.append((changed, like, tint.expand(-1, -1, 3)))
+  if looks:
+    # All at once: this runs at almost every step of a training.
+    changed, like, tint = zip(*looks, strict=True)
+    camera.set_materials(
+      env_ids, torch.cat(changed), torch.cat(like, 1), torch.cat(tint, 1)
+    )
 
 
 def white_balance(kelvin: torch.Tensor) -> torch.Tensor:
