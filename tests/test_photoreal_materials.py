@@ -14,6 +14,7 @@ pytest.importorskip("mujoco_warp", minversion="4.2")
 import mujoco_warp as mjwarp
 import torch
 from mjlab.scene import Scene
+from mjviser.conversions import group_geoms_by_visual_compat, merge_geoms
 from pal_mjlab.photoreal import materials
 from pal_mjlab.photoreal.camera_mount import CameraMount
 from pal_mjlab.photoreal.demo_scene import manipulation_scene_cfg
@@ -52,6 +53,21 @@ def test_every_drawn_part_is_made_of_something() -> None:
   assert all("photoreal" in part for part in parts)
   # Kangaroo is black, its fingers too.
   assert model.mat_rgba[model.geom_matid[drawn], :3].max() < 0.05
+
+
+def test_the_viewer_shows_every_part_as_black() -> None:
+  model = _compiled(_dressed)
+  for body in range(model.nbody):
+    drawn = np.flatnonzero((model.geom_bodyid == body) & (model.geom_group < 3))
+    for geoms in group_geoms_by_visual_compat(model, drawn.tolist()):
+      visual = merge_geoms(model, geoms).visual
+      if visual.kind == "texture":
+        tint = visual.material.baseColorFactor  # None if the texture has it already
+        shown = np.asarray(visual.material.baseColorTexture)[..., :3] / 255
+        shown = shown * (1 if tint is None else tint[:3] / 255)
+      else:
+        shown = visual.vertex_colors[:, :3] / 255
+      assert shown.max() < 0.05, model.body(body).name
 
 
 def test_unknown_parts_are_named() -> None:

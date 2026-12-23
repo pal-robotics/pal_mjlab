@@ -59,8 +59,7 @@ def dress(spec: mujoco.MjSpec) -> None:
   The meshes come without texture coordinates. Each triangle gets them from the side that it
   faces most, in metres, so that a texture moves with its part.
   """
-  wear = _PREFIX + "wear"
-  _add_texture(spec, wear, _wear())
+  image = _wear()
   names = {}
   for number, surface in enumerate(_PARTS):
     names[surface] = f"{_PREFIX}{number}"
@@ -73,6 +72,10 @@ def dress(spec: mujoco.MjSpec) -> None:
       texrepeat=[1 / _WEAR_METRES] * 2,
     )
     if surface.worn:
+      # A copy for each material. mjlab's viewer draws the parts of a body that share a
+      # texture as one mesh, and garbles the texture if their materials differ.
+      wear = f"{names[surface]}_wear"
+      _add_texture(spec, wear, image)
       for role in (mujoco.mjtTextureRole.mjTEXROLE_RGB, _ROUGHNESS):
         material.textures[role] = wear
 
