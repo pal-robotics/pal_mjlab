@@ -1,5 +1,7 @@
 """The live view shows what the camera sees, of a robot that plays motions."""
 
+from pathlib import Path
+
 import mujoco
 import numpy as np
 import pytest
@@ -88,3 +90,23 @@ def test_the_table_stays_below_the_arms(viewer) -> None:
     place, half = env.sim.data.geom_xpos[0], env.sim.model.geom_size[0]
     assert (place[top, 2] + half[top, 2]).item() == pytest.approx(0.47)
     assert (place[box, 2] + half[box, 2]).item() < 0.58
+
+
+def test_a_room_is_shown_from_the_wanted_height(tmp_path) -> None:
+  for name in (
+    "a/pack",
+    "a/pack_low",
+    "a/pack_low_clean",
+    "b/pack",
+    "b/pack_low",
+    "c/pack",
+  ):
+    (tmp_path / name).mkdir(parents=True)
+
+  def shown(**wanted) -> list[str]:
+    packs = watch_env_cfg(WatchCfg(tmp_path, **wanted)).scene.sensors[0].packs
+    return [str(Path(pack).relative_to(tmp_path)) for pack in packs]
+
+  assert shown() == ["a/pack_low", "b/pack_low", "c/pack"]
+  assert shown(bake="pack") == ["a/pack", "b/pack", "c/pack"]
+  assert shown(bake="pack_low_clean") == ["a/pack_low_clean", "b/pack_low", "c/pack"]

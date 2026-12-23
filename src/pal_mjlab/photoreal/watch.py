@@ -7,6 +7,7 @@ mjlab's `play` opens the same viewer, but it only shows pictures of mjlab's own 
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, get_args
 
 import numpy as np
 import tyro
@@ -20,6 +21,7 @@ from pal_mjlab.tasks.manipulation.mdp.motions import MotionPlayer
 
 _ENLARGE = 3
 """Times the size that the policy sees."""
+Bake = Literal["pack_low_clean", "pack_low", "pack"]
 _LOW_TABLE = TableRanges(height=(0.47, 0.47), box_side=(0.05, 0.1))
 """Low enough for the arms to move over it and what is on it."""
 
@@ -27,7 +29,10 @@ _LOW_TABLE = TableRanges(height=(0.47, 0.47), box_side=(0.05, 0.1))
 @dataclass
 class WatchCfg:
   scans: tyro.conf.Positional[Path] = Path("../../scans")
-  """The folder with a scene pack in */pack for each room, and maybe `textures`."""
+  """The folder with a folder for each room, and maybe `textures`."""
+  bake: Bake = "pack_low"
+  """Which scene pack of each room: for a robot that crouches, without the smeared views
+  or with them, or for one that stands. A room without it shows the next in this order."""
   motions: Path = Path("../../paradito_lejitos_benchmark")
   """The motion library that the robot plays, clip after clip."""
   clips: tuple[str, ...] = ("synth_carry_21021", "synth_sweep_46007")
@@ -67,9 +72,14 @@ class PictureViewer(ViserPlayViewer):
 
 def watch_env_cfg(cfg: WatchCfg) -> ManagerBasedRlEnvCfg:
   """The demo's environment, once, until it is reset by hand."""
-  packs = tuple(map(str, sorted(cfg.scans.glob("*/pack"))))
+  bakes = get_args(Bake)
+  rooms: dict[Path, str] = {}
+  for bake in bakes[bakes.index(cfg.bake) :]:
+    for pack in sorted(cfg.scans.glob(f"*/{bake}")):
+      rooms.setdefault(pack.parent, str(pack))
+  packs = tuple(rooms[room] for room in sorted(rooms))
   if not packs:
-    raise FileNotFoundError(f"no scene packs in {cfg.scans.resolve()}/*/pack")
+    raise FileNotFoundError(f"no scene packs in {cfg.scans.resolve()}/*/{cfg.bake}")
   textures = cfg.scans / "textures"
   env_cfg = demo_env_cfg(
     1,
