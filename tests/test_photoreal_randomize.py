@@ -121,6 +121,53 @@ def test_only_what_is_reset_changes(look_env) -> None:
 
 def test_an_environment_does_not_depend_on_how_many_there_are(folder, look_env) -> None:
   few, many = _film(look_env, VARIED), _film(_look_env(folder, 9), VARIED)
+def test_resetting_one_leaves_the_exposure_of_the_others(look_env) -> None:
+  _film(look_env, VARIED)  # its last step drew everyone
+  camera, others = look_env.scene["camera"], [0, 2, 3]
+  if not camera._drawn.all():
+    _step(look_env)
+  assert camera._drawn.all()
+  before = camera.data.rgb.clone()
+  look_env.reset(env_ids=torch.tensor([1], device=DEVICE))
+
+  assert torch.equal(before[others], camera.data.rgb[others])
+
+
+def test_materials_can_be_left_alone(folder, tmp_path) -> None:
+  _make_library(tmp_path)
+  event = _look_event()
+  event.params["materials"] = {"ball/matt": "table"}
+  env = _make_env(
+    folder,
+    4,
+    foreground=None,
+    ball=True,
+    room=False,
+    look=event,
+    textures=str(tmp_path),
+  )
+  chosen = _film(env, replace(UNCHANGED, materials=True))
+  alone = _film(env, UNCHANGED)
+  event.params["materials"] = {}
+  env.event_manager.get_term_cfg("look").params["materials"] = {}
+  nothing = _film(env, UNCHANGED)
+
+  assert torch.equal(alone, nothing)
+  assert (chosen != alone).flatten(1).any(1).all()
+
+
+def test_the_main_light_can_be_off(look_env) -> None:
+  dark = _film(look_env, replace(UNCHANGED, light_strength=(0, 0)))
+
+  assert (look_env.scene["camera"]._strength == 0).all()
+  assert (dark != _film(look_env, UNCHANGED)).any()
+
+
+def test_a_range_in_stops_cannot_start_at_nothing(look_env) -> None:
+  with pytest.raises(ValueError, match="above 0"):
+    _film(look_env, replace(UNCHANGED, light_strength=(0, 1)))
+
+
 
   # Environments stand elsewhere in the world then, which rounds a few pixels differently.
   apart = (few.int() - many[:4].int()).abs()

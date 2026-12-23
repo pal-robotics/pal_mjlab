@@ -43,6 +43,7 @@ class CameraModel:
     self.tone = zeros()
     """Contrast: 0 for none, 1 for an S-shaped curve, negative to flatten."""
     self._gain = zeros() + 1
+    self._next_gain = self._gain
     self._count = torch.zeros(num_envs, dtype=torch.int32, device=device)
     self._seed = seed
 
@@ -54,7 +55,7 @@ class CameraModel:
     active: wp.array,
     out: wp.array,
   ) -> None:
-    """Take a picture.
+    """Take a picture. It counts, for the next one and its noise, once it is kept.
 
     Args:
       linear: vec3h (num_envs, height, width), the light, where 1 is white.
@@ -87,7 +88,15 @@ class CameraModel:
       wp.launch(_blur, shape, inputs, [sharp], device=device)
       inputs = [sharp, velocity, look, active, start]
       wp.launch(_develop, shape, inputs, [out], device=device)
-    self._count += wp.to_torch(active).clamp(max=1)
+
+  def keep(self, env_ids: torch.Tensor) -> None:
+    """Go on from the last picture of these environments, instead of taking it again.
+
+    Args:
+      env_ids: bool (num_envs,).
+    """
+    self._gain = torch.where(env_ids, self._next_gain, self._gain)
+    self._count += env_ids
 
   def _expose(
     self, linear: wp.array, elapsed: torch.Tensor, active: wp.array
@@ -103,8 +112,8 @@ class CameraModel:
     waited = 1 - torch.exp(-elapsed / _SETTLES)
     stops = torch.log2(wp.to_torch(wanted) / self._gain) * waited
     settled = self._gain * torch.exp2(stops)
-    self._gain = torch.where(wp.to_torch(active) != 0, settled, self._gain)
-    gain = torch.where(self.automatic != 0, self._gain, 1.0)
+    self._next_gain = torch.where(wp.to_torch(active) != 0, settled, self._gain)
+    gain = torch.where(self.automatic != 0, self._next_gain, 1.0)
     return wp.from_torch(gain * torch.exp2(self.exposure_bias))
 
 

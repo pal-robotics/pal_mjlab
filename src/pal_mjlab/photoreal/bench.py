@@ -148,6 +148,7 @@ def bench(cfg: BenchCfg) -> dict:
         began = time.perf_counter()
         moves = motion.measure(cameras, foreground, ends, active)
         model.expose(linear, moves, elapsed, active, images)
+        model.keep(wp.to_torch(active) != 0)
         wp.synchronize_device(device)
         developed += time.perf_counter() - began
       count += 1

@@ -225,7 +225,8 @@ class PhotorealCamera(Sensor[PhotorealImages]):
 
   def update(self, dt: float) -> None:
     super().update(dt)
-    # Here and not when the image is read, so that reading it twice draws the same ones.
+    # Here and not when the image is read, so that reading it twice draws the same one.
+    self.model.keep(self._drawn)
     self._age[self._drawn] = 0.0
     self._drawn[:] = False
     self._age += dt

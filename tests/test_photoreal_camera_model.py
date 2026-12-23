@@ -26,7 +26,9 @@ def _scene(num_envs: int = 1, seed: int = 0, size=(120, 212)) -> np.ndarray:
   return light.astype(np.float32)
 
 
-def _expose(camera, light, elapsed=np.inf, velocity=None, active=None, out=None):
+def _expose(
+  camera, light, elapsed=np.inf, velocity=None, active=None, out=None, keep=True
+):
   """One image, as (num_envs, h, w, 3) uint8."""
   num_envs = len(light)
   linear = wp.array(light, dtype=wp.vec3h, device=DEVICE)
@@ -39,6 +41,8 @@ def _expose(camera, light, elapsed=np.inf, velocity=None, active=None, out=None)
   waited = torch.full((num_envs,), float(elapsed), device=DEVICE)
   active = wp.array(active, dtype=wp.int32, device=DEVICE)
   camera.expose(linear, velocity, waited, active, out)
+  if keep:
+    camera.keep(wp.to_torch(active) != 0)
   return out.numpy().view(np.uint8).reshape(*light.shape[:3], 4)[..., :3].copy()
 
 
@@ -197,3 +201,16 @@ def test_inactive_environments_wait() -> None:
   # It goes on as if it had not been there.
   third = _expose(camera, light, 0.04, out=out)
   assert np.array_equal(third[1], _expose(alone, light, 0.04)[1])
+
+
+def test_looking_twice_at_a_picture_does_not_take_another() -> None:
+  camera, light = CameraModel(2, DEVICE), np.full((2, 8, 8, 3), 0.2, np.float32)
+  camera.automatic[:], camera.noise[:, 0] = 1, 0.001
+  _expose(camera, light)
+  once = _expose(camera, 4 * light, 0.04, keep=False)
+  twice = _expose(camera, 4 * light, 0.04, keep=False)
+  camera.keep(torch.tensor([True, False], device=DEVICE))
+  after = _expose(camera, 4 * light, 0.04)
+
+  assert np.array_equal(once, twice)
+  assert after[0].mean() < once[0].mean() and np.array_equal(after[1], once[1])
