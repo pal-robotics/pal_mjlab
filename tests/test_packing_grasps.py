@@ -1,0 +1,148 @@
+"""Grasps that hold, also when another robot takes them over."""
+
+import pytest
+import torch
+from conftest import get_test_device
+from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse
+from pal_mjlab.tasks.manipulation.mdp.actions import hold_still
+from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
+from pal_mjlab.tasks.manipulation.packing.make_grasps import (
+  GraspMaker,
+  film_grasps,
+  grasping_env,
+  make_grasps,
+)
+from pal_mjlab.tasks.manipulation.packing.progress import inside, way_in
+from pal_mjlab.tasks.manipulation.packing.starts import KINDS, StartStates, start_at
+from test_eurobox import unpainted
+
+pytestmark = pytest.mark.skipif(
+  not STORED_CONTROLLERS.is_dir(), reason="needs pal_kangaroo_policies"
+)
+
+COUNT = 64
+
+
+@pytest.fixture(scope="module")
+def env():
+  with unpainted():
+    env = grasping_env(COUNT, get_test_device())
+  env.reset(seed=0)
+  yield env
+  env.close()
+
+
+@pytest.fixture(scope="module")
+def maker(env) -> GraspMaker:
+  return GraspMaker(env)
+
+
+@pytest.fixture(scope="module")
+def library(maker) -> StartStates:
+  states, share = make_grasps(maker, COUNT)
+  assert 0.1 < share <= 1
+  return states
+
+
+def _start_all(env, library: StartStates, kind: str) -> int:
+  """The first robots are in all states of this kind, one each, and the rest repeat them."""
+  rows = (library.kind == KINDS.index(kind)).nonzero()[:, 0]
+  # Few boxes fall into the crate: from a tilted hand they do not slide off the fingers.
+  assert 0.1 * COUNT < len(rows) <= COUNT, kind
+  everyone = torch.arange(COUNT, device=env.device)
+  env.reset()
+  # In reverse, so that hardly any grasp goes back to the robot that made it.
+  start_at(env, everyone, library, rows[(COUNT - 1 - everyone) % len(rows)])
+  return len(rows)
+
+
+def _in_hand(env) -> torch.Tensor:
+  """The box from the hand that has it, in that hand's frame."""
+  robot = env.scene["robot"]
+  hands = robot.find_bodies("gripper_(left|right)_grasping_link")[0]
+  poses = robot.data.body_link_pose_w[:, hands]
+  away = env.scene["box"].data.root_link_pos_w[:, None] - poses[..., :3]
+  local = quat_apply_inverse(poses[..., 3:], away)
+  return local[torch.arange(COUNT), local.norm(dim=-1).argmin(1)]
+
+
+def _wait(env, seconds: float) -> None:
+  action = hold_still(env)
+  for _ in range(round(seconds / env.step_dt)):
+    env.step(action)
+
+
+@pytest.mark.parametrize("kind", ["in_hand", "over_crate"])
+def test_grasps_hold_in_another_robot(env, library, kind) -> None:
+  _start_all(env, library, kind)
+  before = _in_hand(env)
+  assert before.norm(dim=1).max() < 0.10
+  _wait(env, 2.0)
+  assert (_in_hand(env) - before).norm(dim=1).max() < 0.01
+  assert env.scene["robot"].data.projected_gravity_b[:, 2].max() < -0.97
+
+
+def test_both_hands_occur(env, library) -> None:
+  _start_all(env, library, "in_hand")
+  _wait(env, 0.02)
+  touching = env.scene["box_in_hand"].data.found.view(COUNT, 2) > 0
+  assert (touching.sum(1) == 1).all()
+  assert 0.3 <= touching[:, 0].float().mean() <= 0.7
+
+
+@pytest.mark.parametrize("kind", ["in_hand", "over_crate", "inside"])
+def test_no_box_starts_inside_something(env, library, kind) -> None:
+  _start_all(env, library, kind)
+  data = env.sim.data
+  number = int(data.nacon[0])
+  geoms, depth = data.contact.geom[:number], -data.contact.dist[:number]
+  box = (geoms == env.scene["box"].indexing.geom_ids[0]).any(1)
+  assert box.any()
+  assert depth[box].max() < 0.003
+  # Nor does the robot touch the table or a crate.
+  things = [n for n in env.scene.entities if n == "table" or n.startswith("crate")]
+  things = torch.cat([env.scene[name].indexing.geom_ids for name in things])
+  robot = torch.isin(geoms, env.scene["robot"].indexing.geom_ids).any(1)
+  assert not (robot & torch.isin(geoms, things).any(1)).any()
+
+
+def test_no_box_hangs_beside_the_table(env, library) -> None:
+  """Between the robot and the table there is room for a hand, under the table's top."""
+  _start_all(env, library, "in_hand")
+  box = env.scene["box"]
+  lowest = box.data.root_link_pos_w[:, 2] - _tall(env)
+  assert (lowest > env.extras["packing"]["table_height"]).all()
+
+
+def _tall(env) -> torch.Tensor:
+  """From the box's centre to its lowest corner."""
+  up = matrix_from_quat(env.scene["box"].data.root_link_quat_w)[:, 2]
+  return (up.abs() * env.extras["packing"]["box_half"]).sum(1)
+
+
+def test_over_the_crate_there_is_little_way_left(env, library) -> None:
+  _start_all(env, library, "over_crate")
+  assert way_in(env).max() < 0.15
+  assert not inside(env).any()
+
+
+def test_inside_it_lies_still_and_free(env, library) -> None:
+  _start_all(env, library, "inside")
+  start = env.scene["box"].data.root_link_pos_w.clone()
+  assert inside(env).all()
+  _wait(env, 1.0)
+  assert inside(env).all()
+  assert not (env.scene["box_in_hand"].data.found > 0).any()
+  assert (env.scene["box"].data.root_link_pos_w - start).norm(dim=1).max() < 0.005
+
+
+def test_the_film_shows_them_move(maker, tmp_path) -> None:
+  from moviepy import VideoFileClip
+
+  grasps, holds = maker.grasp()
+  film_grasps(maker, grasps.take(holds), tmp_path / "grasps.mp4", 1, 2)
+  with VideoFileClip(str(tmp_path / "grasps.mp4")) as film:
+    assert film.size == [2 * 240, 240]
+    assert film.duration == pytest.approx(2.5, abs=0.1)
+    first, last = (film.get_frame(t).astype(float) for t in (0.0, 0.6))
+  assert abs(first - last).mean() > 1
