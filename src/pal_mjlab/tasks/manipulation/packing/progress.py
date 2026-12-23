@@ -11,6 +11,7 @@ from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
 from pal_mjlab.tasks.manipulation.eurobox.shape import FLOOR, INNER_LENGTH, INNER_WIDTH
 from pal_mjlab.tasks.manipulation.packing.scene import (
+  arm_force,
   crate_height,
   crate_pose,
   in_picture,
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 IN_VIEW_WEIGHT = 0.1
 """Less than what any later stage adds, so that looking never beats going on."""
 
-_HANDS = ("gripper_left_grasping_link", "gripper_right_grasping_link")
+HANDS = ("gripper_left_grasping_link", "gripper_right_grasping_link")
 _CLEAR = 0.08
 """Metres over the rim, where a box can pass."""
 
@@ -40,13 +41,30 @@ def _beside_opening(place: torch.Tensor) -> torch.Tensor:
   return (place[:, :2].abs() - half).clamp(min=0).norm(dim=1)
 
 
+def _half_height(env: ManagerBasedRlEnv, up: torch.Tensor) -> torch.Tensor:
+  """Metres from the box's centre to its highest and lowest point along `up`, (n, 3)."""
+  axes = matrix_from_quat(env.scene["box"].data.root_link_quat_w).mT
+  share = (axes @ up[..., None])[..., 0].abs()
+  return (share * env.extras["packing"]["box_half"]).sum(1)
+
+
+def lifted(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """All of the box is more than 5 cm over the table's top."""
+  place = env.scene["box"].data.root_link_pos_w - env.scene.env_origins
+  lowest = place[:, 2] - _half_height(env, place.new_tensor([[0, 0, 1.0]]))
+  return lowest > env.extras["packing"]["table_height"] + 0.05
+
+
+def over_crate(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """The box's centre is over the opening and over the rim."""
+  place = _in_crate(env)
+  return (_beside_opening(place) == 0) & (place[:, 2] > crate_height(env))
+
+
 def inside(env: ManagerBasedRlEnv) -> torch.Tensor:
   """Between the walls, over the floor, and a quarter of its height under the rim."""
-  place, half = _in_crate(env), env.extras["packing"]["box_half"]
-  box = matrix_from_quat(env.scene["box"].data.root_link_quat_w)
-  up = matrix_from_quat(crate_pose(env)[:, 3:])[:, :, 2:]
-  half_height = ((box.mT @ up).squeeze(-1).abs() * half).sum(1)
-  under_rim = place[:, 2] <= crate_height(env) - half_height / 2
+  place, up = _in_crate(env), matrix_from_quat(crate_pose(env)[:, 3:])[:, :, 2]
+  under_rim = place[:, 2] <= crate_height(env) - _half_height(env, up) / 2
   return (_beside_opening(place) == 0) & (place[:, 2] > FLOOR) & under_rim
 
 
@@ -61,7 +79,7 @@ def way_in(env: ManagerBasedRlEnv) -> torch.Tensor:
 def hand_distance(env: ManagerBasedRlEnv) -> torch.Tensor:
   """Metres from the box's centre to the nearer hand."""
   robot = env.scene["robot"]
-  hands = robot.data.body_link_pos_w[:, robot.find_bodies(_HANDS)[0]]
+  hands = robot.data.body_link_pos_w[:, robot.find_bodies(HANDS)[0]]
   return (hands - env.scene["box"].data.root_link_pos_w[:, None]).norm(dim=2).amin(1)
 
 
@@ -102,6 +120,21 @@ def in_view(env: ManagerBasedRlEnv) -> torch.Tensor:
   )
   seen = in_picture(env.scene["box"].data.root_link_pos_w, quat, pos)
   return (seen | inside(env)).float()
+
+
+def hard_contact(env: ManagerBasedRlEnv, limit: float = 100.0) -> torch.Tensor:
+  """How many arms press on the table or the crate with more than this, in newtons."""
+  return (arm_force(env) > limit).sum(1).float()
+
+
+STAGES = ("touched", "lifted", "over_crate", "inside", "done")
+"""What a box goes through on its way, in this order."""
+
+
+def stages(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(n, 5) which of `STAGES` are true now."""
+  within, held = inside(env), touched(env)
+  return torch.stack([held, lifted(env), over_crate(env), within, within & ~held], 1)
 
 
 def fallen(env: ManagerBasedRlEnv) -> torch.Tensor:

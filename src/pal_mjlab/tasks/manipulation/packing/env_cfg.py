@@ -1,0 +1,207 @@
+"""The packing task: one small box from the table into the crate, with either hand."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import torch
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs.mdp import (
+  action_rate_l2,
+  base_ang_vel,
+  joint_pos_limits,
+  joint_pos_rel,
+  joint_vel_rel,
+  last_action,
+  nan_detection,
+  projected_gravity,
+  time_out,
+)
+from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
+from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
+from mjlab.utils.noise import UniformNoiseCfg
+from mjlab.viewer import ViewerConfig
+
+from pal_mjlab.tasks.manipulation.mdp.actions import (
+  GripperActionCfg,
+  UpperBodyActionCfg,
+  action_target,
+)
+from pal_mjlab.tasks.manipulation.packing import observations as seen
+from pal_mjlab.tasks.manipulation.packing.progress import (
+  IN_VIEW_WEIGHT,
+  STAGES,
+  box_lost,
+  fallen,
+  hard_contact,
+  in_view,
+  packed,
+  packing_reward,
+  stages,
+)
+from pal_mjlab.tasks.manipulation.packing.scene import (
+  PackingRanges,
+  packing_events,
+  packing_scene_cfg,
+  packing_sim_cfg,
+)
+from pal_mjlab.tasks.manipulation.packing.starts import (
+  KINDS,
+  RecentSuccess,
+  StartSampler,
+  keep_moments,
+)
+
+if TYPE_CHECKING:
+  from mjlab.envs import ManagerBasedRlEnv
+
+_MOVED = ("pelvis_[12]_joint", "arm_.*", r"leg_(left|right)_(1|2|3|length|4|5)_joint")
+"""The joints with a motor, without the grippers."""
+
+
+class Starts(StartSampler):
+  """The `StartSampler`, or real starts only if `library` is empty."""
+
+  def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv) -> None:
+    self._stored = bool(cfg.params["library"])
+    if self._stored:
+      super().__init__(cfg, env)
+      return
+    print("[INFO] No library of starts: every episode begins at the real start.")
+    self.success = RecentSuccess(500, env.device)
+    self.kind = torch.full((env.num_envs,), -1, device=env.device)
+
+  def __call__(self, env: ManagerBasedRlEnv, env_ids: torch.Tensor, **params) -> None:
+    if self._stored:
+      super().__call__(env, env_ids, **params)
+      return
+    ended = env_ids[env.termination_manager.dones[env_ids]]
+    success = env.termination_manager.get_term("packed")
+    self.success.add(self.kind[ended], success[ended])
+    self.kind[env_ids] = 0
+    env.extras["log"]["Starts/success_real"] = self.success.mean()[0]
+    env.extras["log"]["Starts/share_real"] = 1.0
+
+  def keep(self, env: ManagerBasedRlEnv) -> None:
+    if self._stored:
+      super().keep(env)
+
+
+class Journal:
+  """Step event: logs in how many of the last 500 episodes of each kind of start the box
+  got as far as each of `STAGES`."""
+
+  def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv) -> None:
+    del cfg
+    self.reached = torch.zeros(
+      (env.num_envs, len(STAGES)), dtype=torch.bool, device=env.device
+    )
+    self._shares = {name: RecentSuccess(500, "cpu") for name in STAGES}
+    self._known: set[int] = set()
+
+  def __call__(self, env: ManagerBasedRlEnv, env_ids: None, sampler: str) -> None:
+    del env_ids
+    self.reached |= stages(env)
+    kind = env.event_manager.get_term_cfg(sampler).func.kind
+    ended = env.termination_manager.dones & (kind >= 0)
+    rows = torch.cat([kind[:, None], self.reached], 1)[ended].cpu()
+    if len(rows) == 0:
+      return
+    self._known |= set(rows[:, 0].tolist())
+    for number, (stage, shares) in enumerate(self._shares.items(), start=1):
+      shares.add(rows[:, 0], rows[:, number] > 0)
+      for one, share in zip(KINDS, shares.mean().tolist(), strict=True):
+        if KINDS.index(one) in self._known:
+          env.extras["log"][f"Stages/{one}_{stage}"] = share
+
+  def reset(self, env_ids: torch.Tensor | None = None) -> None:
+    self.reached[slice(None) if env_ids is None else env_ids] = False
+
+
+def own_terms() -> dict[str, ObservationTermCfg]:
+  """What the robot feels of itself."""
+  moved = SceneEntityCfg("robot", joint_names=_MOVED)
+
+  def term(func, noise: float = 0.0, **params) -> ObservationTermCfg:
+    noisy = UniformNoiseCfg(n_min=-noise, n_max=noise) if noise else None
+    return ObservationTermCfg(func=func, params=params, noise=noisy)
+
+  return {
+    "joint_pos": term(joint_pos_rel, 0.01, asset_cfg=moved),
+    "joint_vel": term(joint_vel_rel, 0.5, asset_cfg=moved),
+    "grippers": term(seen.gripper_openings, 0.001),
+    "gravity": term(projected_gravity, 0.05),
+    "turning": term(base_ang_vel, 0.2),
+    "target": term(action_target, action_name="upper_body"),
+    "gripper_target": term(action_target, action_name="grippers"),
+    "last_action": term(last_action),
+  }
+
+
+def state_terms() -> dict[str, ObservationTermCfg]:
+  """What only the simulation knows: the true state of box, crate and table."""
+  names = ("box_place", "box_axes", "box_speed", "box_size", "box_mass", "hands_to_box")
+  names += ("hands_on_box", "crate_place", "crate_turn", "crate_size", "table_place")
+  names += ("way_left",)
+  return {name: ObservationTermCfg(func=getattr(seen, name)) for name in names}
+
+
+def packing_env_cfg(
+  num_envs: int = 1, starts: str | None = None, play: bool = False
+) -> ManagerBasedRlEnvCfg:
+  """`starts` is a library made by `make_grasps`. Without one, and in `play`, every episode
+  begins at the real start.
+
+  The groups `own`, `critic` and `where` are also what a policy that sees images needs.
+  """
+  own, state = own_terms(), state_terms()
+  sampler = {"sampler": "starts"}
+  events = packing_events(PackingRanges())
+  events["starts"] = EventTermCfg(
+    func=Starts, mode="reset", params={"library": "" if play else starts or ""}
+  )
+  events["moments"] = EventTermCfg(func=keep_moments, mode="step", params=sampler)
+  events["journal"] = EventTermCfg(func=Journal, mode="step", params=sampler)
+  arms = SceneEntityCfg("robot", joint_names=("pelvis_2_joint", "arm_.*"))
+  return ManagerBasedRlEnvCfg(
+    scene=packing_scene_cfg(num_envs),
+    observations={
+      "own": ObservationGroupCfg(own, enable_corruption=not play),
+      "state": ObservationGroupCfg(state),
+      "critic": ObservationGroupCfg({**own, **state}),
+      "where": ObservationGroupCfg({"where": ObservationTermCfg(func=seen.where)}),
+    },
+    actions={"upper_body": UpperBodyActionCfg(), "grippers": GripperActionCfg()},
+    events=events,
+    rewards={
+      "packing": RewardTermCfg(func=packing_reward, weight=1.0),
+      "in_view": RewardTermCfg(func=in_view, weight=IN_VIEW_WEIGHT),
+      "action_rate": RewardTermCfg(func=action_rate_l2, weight=-0.01),
+      "joint_limits": RewardTermCfg(
+        func=joint_pos_limits, weight=-10.0, params={"asset_cfg": arms}
+      ),
+      # 0.01 at every step of 0.02 s.
+      "hard_contact": RewardTermCfg(func=hard_contact, weight=-0.5),
+    },
+    terminations={
+      "time_out": TerminationTermCfg(func=time_out, time_out=True),
+      "packed": TerminationTermCfg(func=packed, time_out=True),
+      "fallen": TerminationTermCfg(func=fallen),
+      "box_lost": TerminationTermCfg(func=box_lost),
+      "broken": TerminationTermCfg(func=nan_detection),
+    },
+    sim=packing_sim_cfg(),
+    viewer=ViewerConfig(
+      origin_type=ViewerConfig.OriginType.ASSET_BODY,
+      entity_name="robot",
+      body_name="base_link",
+      distance=3.0,
+      elevation=-20.0,
+      azimuth=140.0,
+    ),
+    decimation=4,
+    episode_length_s=10.0,
+  )

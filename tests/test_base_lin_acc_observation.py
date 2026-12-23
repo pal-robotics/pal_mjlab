@@ -8,7 +8,8 @@ import pal_mjlab.tasks  # noqa: F401  # Populates the task registry.
 import pytest
 from mjlab.tasks.registry import list_tasks, load_env_cfg
 
-PAL_TASKS = [task for task in list_tasks() if "-Pal-" in task]
+# Kangaroo does not walk in the packing tasks, whose policies observe other groups.
+PAL_TASKS = [t for t in list_tasks() if "-Pal-" in t and "-Packing-" not in t]
 ACTOR_LIN_ACC_TASKS = [
   t for t in PAL_TASKS if t.startswith("Mjlab-Velocity-") and "Lower-Body" in t
 ]

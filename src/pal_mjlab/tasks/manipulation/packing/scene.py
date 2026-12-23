@@ -214,15 +214,24 @@ SCENE_FIELDS = (
 """What a reset event that calls `build` has to require."""
 
 
-@requires_model_fields("body_mass", "body_inertia")
-def own_masses(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None) -> None:
+class own_masses:
   """Startup event: with it, every robot has masses of its own, which `build` can write.
 
   If a reset event required these fields, mjlab would recompute all constants of all robots
   after it. With 4,096 robots that takes half as long as a control step, and there is a
   reset at almost every step. `build` writes the few constants that depend on them.
   """
-  del env, env_ids
+
+  model_fields = ("body_mass", "body_inertia")
+
+  def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv) -> None:
+    del cfg
+    # Observations are asked for their shapes before the first reset. mjlab makes the
+    # events before them.
+    env.extras["packing"] = _draw_layout(env, env.num_envs, PackingRanges())
+
+  def __call__(self, env: ManagerBasedRlEnv, env_ids: torch.Tensor | None) -> None:
+    """mjlab did it, because of the fields above."""
 
 
 def packing_events(ranges: PackingRanges) -> dict[str, EventTermCfg]:
@@ -267,16 +276,13 @@ def build(
   `layout` has a row per robot, as in `env.extras["packing"]`. The poses of the box and of
   the crate in use, (len(env_ids), 7), are from the robot's origin.
   """
-  kept = env.extras.setdefault("packing", {})
-  for name, value in layout.items():
-    if name not in kept:
-      kept[name] = value.new_zeros((env.num_envs, *value.shape[1:]))
-    kept[name][env_ids] = value
-
-  model, scene, rows = env.sim.model, env.scene, env_ids[:, None]
   if "body_mass" not in env.event_manager.domain_randomization_fields:
     # All robots would share one box's mass, without an error.
     raise RuntimeError("the environment needs the startup event `own_masses`")
+  for name, value in layout.items():
+    env.extras["packing"][name][env_ids] = value
+
+  model, scene, rows = env.sim.model, env.scene, env_ids[:, None]
   table = scene["table"].indexing.geom_ids
   sizes = (layout[f"table_{size}"] for size in ("height", "depth", "width"))
   model.geom_pos[rows, table], model.geom_size[rows, table] = table_parts(*sizes)
