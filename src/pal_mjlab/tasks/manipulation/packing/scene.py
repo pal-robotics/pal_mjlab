@@ -8,6 +8,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import mujoco
+import mujoco_warp as mjwarp
 import torch
 from mjlab.entity import EntityCfg
 from mjlab.envs.mdp.events import reset_scene_to_default
@@ -322,6 +323,10 @@ def build(
   model.body_gravcomp[rows, bodies] = (~used).float()
   env.sim.data.qpos[each, positions] = places
   env.sim.data.qvel[each, speeds] = 0.0
+
+  # The rest: what every subtree weighs, and the bounds of the geoms. It is quick, and this
+  # may be called where no event manager does it afterwards.
+  env.sim.recompute_constants(mjwarp.SetConstGroup.FIXED)
 
 
 def _put(

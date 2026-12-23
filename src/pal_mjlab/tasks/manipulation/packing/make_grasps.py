@@ -52,7 +52,6 @@ from pal_mjlab.tasks.manipulation.packing.scene import (
 from pal_mjlab.tasks.manipulation.packing.starts import (
   KINDS,
   StartStates,
-  finish_scene,
   start_at,
 )
 
@@ -257,7 +256,6 @@ class GraspMaker:
     env.sim.reset(everyone)
     env.scene.reset(everyone)
     arrange(env, everyone, PackingRanges())
-    finish_scene(env)
     ahead = _AWAY + env.scene.env_origins[:, 0]
     env.sim.data.mocap_pos[:, env.scene["table"].indexing.mocap_id, 0] = ahead
     for number, name in enumerate((*CRATE_ENTITIES, "box")):

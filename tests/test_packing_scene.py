@@ -3,11 +3,17 @@
 import subprocess
 import sys
 
+import mujoco
+import numpy as np
 import pytest
 import torch
 from conftest import get_test_device
 from mjlab.envs import ManagerBasedRlEnv
-from mjlab.managers.event_manager import recompute_groups
+from mjlab.managers.event_manager import (
+  _DERIVED_FIELDS,
+  _EXPANDED_WITH,
+  recompute_groups,
+)
 from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply, yaw_quat
 from mujoco_warp import SetConstGroup
 from packing_env import make_packing_env, packing_env_cfg
@@ -260,18 +266,55 @@ def test_a_layout_can_be_built_again_for_another_robot(env) -> None:
   assert (parked.sum(1) == len(CRATES) - 1).all()
 
 
-def test_the_constants_of_the_masses_are_right(env) -> None:
-  """`build` works them out itself, because MuJoCo Warp takes long to do it for everyone."""
-  names = ("dof_invweight0", "body_invweight0")
-  env.reset()
-  built = {name: getattr(env.sim.model, name).clone() for name in names}
-  default = {name: env.sim.get_default_field(name) for name in names}
-  assert all((built[name] != default[name]).any() for name in names)
+def test_every_constant_is_as_mujoco_works_it_out(env) -> None:
+  """`build` sees to them itself, also when no event manager recomputes any after it."""
+  derived = [*_DERIVED_FIELDS.values(), *_EXPANDED_WITH.values()]
+  names = {name for group in derived for name in group}
+  # Only a light that follows a centre of mass reads this one, and there is none.
+  follows = (
+    mujoco.mjtCamLight.mjCAMLIGHT_TRACKCOM,
+    mujoco.mjtCamLight.mjCAMLIGHT_TARGETBODYCOM,
+  )
+  assert not np.isin(env.sim.mj_model.light_mode, [int(mode) for mode in follows]).any()
+  names.discard("light_poscom0")
+  model = env.sim.model
+  arrange(env, torch.arange(env.num_envs, device=env.device), RANGES)
+  built = {name: getattr(model, name).clone() for name in names}
 
   env.sim.recompute_constants(SetConstGroup.ALL)
 
-  for name, value in built.items():
-    assert torch.allclose(value, getattr(env.sim.model, name), rtol=1e-4), name
+  wrong = [
+    name
+    for name, value in built.items()
+    if not torch.allclose(value, getattr(model, name).clone(), rtol=1e-4, atol=1e-6)
+  ]
+  assert not wrong
+
+
+def test_a_dropped_box_falls_straight_down(env) -> None:
+  """Wherever the robot is: they stand up to 7 m from the origin of the world."""
+  env.reset()
+  everyone = torch.arange(env.num_envs, device=env.device)
+  arrange(env, everyone, RANGES)  # other masses than at the reset
+  assert env.scene.env_origins[:, :2].norm(dim=1).max() > 5
+  layout = {name: value.clone() for name, value in env.extras["packing"].items()}
+  box, crate = _place(env, "box"), _crate_place(env)
+  box[:, :3] = box.new_tensor([-1.0, 0.0, 2.0])  # behind the robot
+  build(env, everyone, layout, box, crate)
+  spin = torch.zeros((env.num_envs, 6), device=env.device)
+  spin[:, 5] = 3.0
+  env.scene["box"].write_root_link_velocity_to_sim(spin)
+
+  action = torch.zeros((env.num_envs, env.action_manager.total_action_dim))
+  for _ in range(10):
+    env.step(action)
+  env.sim.forward()
+
+  moved = _place(env, "box")[:, :3] - box[:, :3]
+  speed = env.scene["box"].data.root_link_vel_w
+  falling = spin + spin.new_tensor([0, 0, -9.81 * 0.2, 0, 0, 0])
+  assert moved[:, :2].abs().max() < 1e-4
+  assert (speed - falling).abs().max() < 5e-3
 
 
 def test_a_reset_does_not_recompute_everything(env) -> None:

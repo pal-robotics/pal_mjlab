@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import torch
-from mjlab.managers.event_manager import recompute_groups
 
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import GripperActuator
 from pal_mjlab.tasks.manipulation.mdp.actions import ResumableAction
@@ -135,16 +134,9 @@ def start_at(
   env.sim.reset(env_ids)
   env.scene.reset(env_ids)
   states.apply(env, env_ids, rows)
-  finish_scene(env)
   env.action_manager.reset(env_ids)
   env.scene.write_data_to_sim(env_ids)
   env.sim.forward()
-
-
-def finish_scene(env: ManagerBasedRlEnv) -> None:
-  """What mjlab does after a reset event, for a scene built outside of one: recompute the
-  masses of whole bodies and the bounds of the geoms. Without it boxes fly off."""
-  env.sim.recompute_constants(recompute_groups(SCENE_FIELDS, env.sim.mj_model))
 
 
 def _addresses(
