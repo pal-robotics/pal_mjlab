@@ -13,6 +13,7 @@ import numpy as np
 Design = Literal["ribbed", "panelled"]
 DESIGNS: tuple[Design, ...] = get_args(Design)
 """Thin ribs and handles on the short sides, or smooth panels and a handle on every side."""
+HEIGHTS = (0.12, 0.17, 0.24, 0.32, 0.42)  # (c)
 
 LENGTH, WIDTH = 0.6, 0.4  # (c)
 INNER_LENGTH, INNER_WIDTH = 0.5685, 0.3685  # (c)
