@@ -114,6 +114,9 @@ class StartStates:
   def take(self, rows: torch.Tensor) -> StartStates:
     return StartStates({name: value[rows] for name, value in self.values.items()})
 
+  def first(self, number: int) -> StartStates:
+    return StartStates({name: value[:number] for name, value in self.values.items()})
+
   def put(self, rows: torch.Tensor, states: StartStates) -> None:
     for name, value in self.values.items():
       value[rows] = states.values[name]

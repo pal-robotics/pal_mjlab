@@ -3,12 +3,13 @@
 python -m pal_mjlab.tasks.manipulation.packing.make_grasps --out grasps.pt --film grasps.mp4
 
 The robot stands upright with an arm somewhere in front of it. For a start of the kind
-`at_box`, a box lies on the table between the open fingers, or up to 8 cm ahead of them. It
-is kept if the hand can go there, close and lift the box.
+`at_box`, a box lies on the table between the open fingers, or up to 15 cm ahead of them. It
+is kept if the hand can go there, close and lift the box. The moment before it lifts is a
+start of the kind `in_hand`, with the box still resting on the table.
 
 For the others, a box appears between the open fingers in a random turn, the gripper closes,
-and the arm shakes. A grasp that holds, and for 2 s more, is a start of the kind `in_hand` in
-a random scene around it. With the crate put under the hand it is one of the kind
+and the arm shakes. A grasp that holds, and for 2 s more, is a start of the kind `in_hand`
+too, in a random scene around it. With the crate put under the hand it is one of the kind
 `over_crate`, and once the hand lets go, of the kind `inside`.
 """
 
@@ -118,17 +119,23 @@ def make_grasps(
   made: dict[str, list[StartStates]] = {kind: [] for kind in KINDS[1:5]}
   worked: dict[str, list[torch.Tensor]] = {"at_box": [], "in_hand": []}
 
+  resting: list[StartStates] = []
+
   def missing(kind: str) -> bool:
     number = sum(map(len, made[kind]))
     print(f"{kind}: {number:,} of {count:,}", flush=True)
     return number < count
 
   while missing("at_box"):
-    before, there, lifts = maker.reach()
+    before, there, closed, lifts = maker.reach()
     worked["at_box"].append(lifts)
     for _ in range(scenes):
       states, fits = maker.surround(before, "at_box", there)
       made["at_box"].append(states.take(lifts & fits))
+    states, fits = maker.surround(closed, "in_hand", resting=True)
+    resting.append(states.take(lifts & fits))
+  # A quarter of the boxes in the hand still have to be lifted off the table.
+  made["in_hand"].append(StartStates.join(resting).first(count // 4))
   while missing("in_hand"):
     grasps, holds = maker.grasp()
     worked["in_hand"].append(holds)
@@ -140,7 +147,7 @@ def make_grasps(
     lying, lies = maker.let_go(over)
     made["inside"].append(lying.take(holds & fits_over & lies))
   kinds = [StartStates.join(parts) for parts in made.values()]
-  few = [states.take(torch.arange(min(count, len(states)))) for states in kinds]
+  few = [states.first(count) for states in kinds]
   shares = {
     kind: torch.cat(tries).float().mean().item() for kind, tries in worked.items()
   }
@@ -178,7 +185,7 @@ class GraspMaker:
     self._wait(30)
     self._put_in_hand(side)
     env.sim.forward()
-    free = ~self._touches()
+    free = ~self._touches("grippers")
     body = self.box.indexing.body_ids[0]
     env.sim.model.body_gravcomp[:, body] = 1.0  # It floats until the fingers have it.
     self._wait(25, grippers=-1.0, side=side)
@@ -187,16 +194,16 @@ class GraspMaker:
 
     rest = [hold_still(self.env)] * 15
     slip = self._slip(side, (*self.shaking(side), *rest))
-    holds = free & (slip < _LARGEST_SLIP) & self._stands() & ~self._touches()
+    holds = free & (slip < _LARGEST_SLIP) & self._stands() & ~self._touches("grippers")
     holds &= self._holds_with(side) & (self._depth() < _DEEPEST)
     grasps = StartStates.capture(env, everyone, KINDS.index("in_hand"))
     # A box at the very tips of the fingers may still be squeezed out later on.
     slip = self._slip(side, [hold_still(self.env)] * round(2 / env.step_dt))
     return grasps, holds & (slip < _LARGEST_SLIP)
 
-  def reach(self) -> tuple[StartStates, StartStates, torch.Tensor]:
+  def reach(self) -> tuple[StartStates, StartStates, StartStates, torch.Tensor]:
     """For every robot, a box on the table that an open hand is around or a little before,
-    the same with the hand there, and whether it can take the box and lift it."""
+    the same with the hand there, and closed, and whether it can then lift the box."""
     env, everyone = self.env, self.everyone
     joints, side = self._next_postures("low")
     self._stand(joints)
@@ -205,32 +212,38 @@ class GraspMaker:
     before, goal, good = self._put_on_table(robots, side)
     good &= self._stands()
     start_at(env, everyone, before, everyone)
-    good &= ~self._touches(lying=True)
+    good &= ~self._touches("table")
     place = self.box.data.root_link_pos_w.clone()
-    self._drive(side, goal, 50)
+    self._drive(side, goal, 60)
     there = StartStates.capture(env, everyone, KINDS.index("at_box"))
     good &= (self.box.data.root_link_pos_w - place).norm(dim=1) < 0.003
-    good &= ~self._touches(lying=True)
+    good &= ~self._touches("table")
     self._drive(side, goal, 35, grippers=-1.0)
+    closed = StartStates.capture(env, everyone, KINDS.index("in_hand"))
+    good &= self._holds_with(side) & (self._depth() < _DEEPEST)
     goal[:, 2] += 0.05
     self._drive(side, goal, 50, grippers=-1.0)
     good &= self.box.data.root_link_pos_w[:, 2] - place[:, 2] > 0.03
-    return (
-      before,
-      there,
-      good & self._holds_with(side) & self._stands() & ~self._touches(),
-    )
+    good &= self._holds_with(side) & self._stands() & ~self._touches("grippers")
+    return before, there, closed, good
 
   def surround(
-    self, states: StartStates, kind: str, later: StartStates | None = None
+    self,
+    states: StartStates,
+    kind: str,
+    later: StartStates | None = None,
+    resting: bool = False,
   ) -> tuple[StartStates, torch.Tensor]:
     """The same robots and boxes in a random scene, and whether nothing is in the way of
     any part, now and `later`.
 
-    `over_crate` puts the crate under the box, and the table under the crate. At the box the
-    table's height stays, because the box lies on it.
+    `over_crate` puts the crate under the box, and the table under the crate. The table's
+    height stays if the box lies on it: before it is held, or held but still `resting`.
     """
-    env, everyone, at_box = self.env, self.everyone, kind == "at_box"
+    env, everyone = self.env, self.everyone
+    on_table = kind == "at_box" or resting
+    holders = [] if kind == "at_box" else ["grippers"]
+    holders += ["table"] if on_table else []
     found = dict(states.values)
     pose, half = found["box/pose"], found["layout/box_half"]
     lowest = pose[:, 2] - (matrix_from_quat(pose[:, 3:])[:, 2].abs() * half).sum(1)
@@ -242,19 +255,19 @@ class GraspMaker:
       trial = {**states.values, **trial}
       if kind == "over_crate":
         good = ~fits & self._put_crate_under(trial)
-      elif at_box:
+      elif on_table:
         good = ~fits & self._put_table_under(trial, found["layout/table_height"])
       else:
         # Not between the robot and the table, under its top.
         good = ~fits & (lowest > trial["layout/table_height"] + _CLEAR)
       # What is held has to stay clear of a scene that is a little higher, too.
       scene = {k: v.clone() for k, v in trial.items() if k.startswith(_SCENE)}
-      if not at_box:
+      if not on_table:
         scene["layout/table_height"] += _CLEAR
         scene["crate/pose"][:, 2] += _CLEAR
       for moment in (states, later) if later else (states,):
         start_at(env, everyone, StartStates({**moment.values, **scene}), everyone)
-        good &= ~self._touches(lying=at_box)
+        good &= ~self._touches(*holders)
       for name, value in trial.items():
         chosen = good.view(-1, *[1] * (value.dim() - 1))
         found[name] = torch.where(chosen, value, found[name])
@@ -311,7 +324,7 @@ class GraspMaker:
       out, across, _ = matrix_from_quat(hand[:, 3:])[:, 2].unbind(1)
       good = (0.25 < ahead) & (ahead < 0.80) & (aside.abs() < 0.60) & (out < -0.5)
       if low:
-        good &= (0.72 < up) & (up < 1.0) & (across.abs() < 0.26)
+        good &= (0.72 < up) & (up < 1.08) & (across.abs() < 0.26)
       else:
         good &= (0.80 < up) & (up < 1.25)
       postures.append(joints[good])
@@ -382,9 +395,10 @@ class GraspMaker:
     half, hand = robots.values["layout/box_half"], self.hand(side)
     axes = matrix_from_quat(hand[:, 3:])
     out, across, up = axes[:, :, 0], axes[:, :, 1].clone(), axes.new_tensor([0, 0, 1.0])
+    # Two hands in three still have to arrive, open.
     draw = torch.rand((number, 2), device=side.device)
     goal = hand.clone()
-    goal[:, :3] += (0.02 + 0.06 * draw[:, :1]) * (draw[:, 1:] < 0.5) * out
+    goal[:, :3] += (0.02 + 0.13 * draw[:, :1]) * (draw[:, 1:] < 0.67) * out
 
     # On a long face, with a short side from finger to finger.
     across[:, 2] = 0
@@ -595,13 +609,17 @@ class GraspMaker:
     pairs = [(ground, part) for part in (legs, box, table, crate)]
     # The shapes of the legs overlap, and those of the fingers of one gripper meet.
     pairs += [(legs, legs), (left, left), (right, right)]
-    pairs += [(left, box), (right, box), (table, crate)]
-    self._may_touch = torch.zeros((8, 8), dtype=torch.bool, device=env.device)
-    for one, other in pairs:
-      self._may_touch[one, other] = self._may_touch[other, one] = True
-    self._may_touch_lying = self._may_touch.clone()
-    self._may_touch_lying[box] = self._may_touch_lying[:, box] = False
-    self._may_touch_lying[box, table] = self._may_touch_lying[table, box] = True
+    pairs += [(table, crate)]
+    holders = {"grippers": [(left, box), (right, box)], "table": [(table, box)]}
+
+    def allowed(pairs: list[tuple[int, int]]) -> torch.Tensor:
+      which = torch.zeros((8, 8), dtype=torch.bool, device=env.device)
+      one, other = torch.tensor(pairs, device=env.device).unbind(1)
+      which[one, other] = which[other, one] = True
+      return which
+
+    self._may_touch = allowed(pairs)
+    self._may_hold = {name: allowed(pairs) for name, pairs in holders.items()}
 
   def _depth(self) -> torch.Tensor:
     """How deep anything is in the box, in metres."""
@@ -611,12 +629,15 @@ class GraspMaker:
     none = torch.zeros(self.env.num_envs, device=self.env.device)
     return none.scatter_reduce(0, worlds, depths, "amax")
 
-  def _touches(self, lying: bool = False) -> torch.Tensor:
-    """Whether anything touches what it should not. The box may only touch the grippers, or
-    if it is to be `lying`, only the table."""
+  def _touches(self, *holders: str) -> torch.Tensor:
+    """Whether anything touches what it should not. The box may only touch its `holders`,
+    of "grippers" and "table"."""
     contact, number = self.env.sim.data.contact, int(self.env.sim.data.nacon[0])
     one, other = self._part[contact.geom[:number].long()].unbind(1)
-    wrong = ~(self._may_touch_lying if lying else self._may_touch)[one, other]
+    allowed = self._may_touch.clone()
+    for holder in holders:
+      allowed |= self._may_hold[holder]
+    wrong = ~allowed[one, other]
     worlds = contact.worldid[:number][wrong].long()
     touches = torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.env.device)
     touches[worlds] = True

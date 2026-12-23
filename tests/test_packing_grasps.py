@@ -126,35 +126,55 @@ def test_at_the_box_an_open_hand_is_around_it(env, library) -> None:
   assert axes[:, 0].max() < -0.49 and axes[:, 1].abs().max() < 0.27
 
 
-def test_at_the_box_half_of_the_hands_are_still_a_little_back(env, library) -> None:
+def test_many_open_hands_still_have_to_arrive_at_the_box(env, library) -> None:
   _start_all(env, library, "at_box")
   # Along the fingers, from where they would close to the middle of the box.
   back = library.take(library.kind == KINDS.index("at_box")).values["box/pose"]
   assert len(back) > 0.3 * COUNT
   near = _in_hand(env)[:, 0]
   assert 0.25 < (near > 0.045).float().mean() < 0.75
+  assert (near > 0.09).float().mean() > 0.1
+  assert near.max() < 0.20
 
 
-def test_closing_and_lifting_takes_the_box_along(env, library) -> None:
-  """With the body and not the arm, for the hands that are already at the box."""
-  _start_all(env, library, "at_box")
-  at_box = _in_hand(env)[:, 0] < 0.03
-  start = env.scene["box"].data.root_link_pos_w[:, 2].clone()
+def _comes_along(env) -> torch.Tensor:
+  """Raise the body with closed hands. Whether the box leaves the table with its hand."""
   action = hold_still(env)
   action[:, -2:] = -1.0
   for _ in range(40):
     env.step(action)
+  height, place = env.scene["box"].data.root_link_pos_w[:, 2].clone(), _in_hand(env)
   action[:, 15] = 1.0  # the height of the body
   for _ in range(40):
     env.step(action)
-  lifted = env.scene["box"].data.root_link_pos_w[:, 2] - start > 0.02
+  # The robot leans while it stretches, so that some hands hardly rise.
+  lifted = env.scene["box"].data.root_link_pos_w[:, 2] - height > 0.001
+  return lifted & ((_in_hand(env) - place).norm(dim=1) < 0.01)
+
+
+def test_closing_and_lifting_takes_the_box_along(env, library) -> None:
+  """For the hands that are already at the box. The proof also corrects the arm a little,
+  which one in seven needs."""
+  _start_all(env, library, "at_box")
+  at_box = _in_hand(env)[:, 0] < 0.03
   assert at_box.sum() > 10
-  assert lifted[at_box].float().mean() > 0.9
+  assert _comes_along(env)[at_box].float().mean() > 0.7
+
+
+def test_a_quarter_of_the_held_boxes_still_rest_on_the_table(env, library) -> None:
+  number = _start_all(env, library, "in_hand")
+  lowest = env.scene["box"].data.root_link_pos_w[:, 2] - _tall(env)
+  over = lowest - env.extras["packing"]["table_height"]
+  resting = over < 0.01
+  assert 0.15 < resting[:number].float().mean() < 0.35
+  assert over.min() > -0.003
+  assert _comes_along(env)[resting].all()
 
 
 def test_a_grasp_is_put_in_different_scenes(maker) -> None:
   states, _ = make_grasps(maker, COUNT, scenes=2)
   held = states.take(states.kind == KINDS.index("in_hand"))
+  held = held.take(torch.arange(COUNT // 4, len(held)))  # the first rest on the table
   grasps, times = held.values["box/pose"].unique(dim=0, return_counts=True)
   assert times.max() == 2
   assert len(grasps) < len(held)
@@ -217,7 +237,7 @@ def test_no_box_hangs_beside_the_table(env, library) -> None:
   _start_all(env, library, "in_hand")
   box = env.scene["box"]
   lowest = box.data.root_link_pos_w[:, 2] - _tall(env)
-  assert (lowest > env.extras["packing"]["table_height"]).all()
+  assert (lowest > env.extras["packing"]["table_height"] - 0.003).all()
 
 
 def _tall(env) -> torch.Tensor:
