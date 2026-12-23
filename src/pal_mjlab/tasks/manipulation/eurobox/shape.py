@@ -5,6 +5,7 @@ in its photographs with a camera fitted to the 600 x 400 mm rim, give or take 3 
 are estimates.
 """
 
+from functools import lru_cache
 from typing import Literal, NamedTuple, get_args
 
 import numpy as np
@@ -68,6 +69,20 @@ class Mesh(NamedTuple):
   """(k, 2) on the crate's sheet of texture, metres."""
   place_faces: np.ndarray
   """(m, 3) numbers of places."""
+
+
+class Outside(NamedTuple):
+  """The lines of the grid that the outside is made of, and where they are on the texture.
+
+  There, the sides of the ribs are laid out flat, so that they get their share of it.
+  """
+
+  around: np.ndarray
+  up: np.ndarray
+  out: np.ndarray
+  """(around, up), from the inside of the wall."""
+  flat_around: np.ndarray
+  flat_up: np.ndarray
 
 
 class Sheet(NamedTuple):
@@ -198,13 +213,28 @@ def relief(raised: list[Rib], around: np.ndarray, up: np.ndarray) -> np.ndarray:
   return out
 
 
-def sheet(height: float) -> Sheet:
+@lru_cache(maxsize=8)
+def outside(height: float, design: Design) -> Outside:
+  raised = ribs(height, design)
+  around, up = _grid(height, raised, handle_holes(height, design))
+  out = relief(raised, around[:, None], up[None])
+  out = out - _rounded(height - up, _ROUND) - _rounded(up, _ROUND)
+
+  def laid_flat(lines: np.ndarray, axis: int) -> np.ndarray:
+    steep = np.abs(np.diff(out, axis=axis)).max(1 - axis)
+    return np.concatenate([[0], np.cumsum(np.hypot(np.diff(lines), steep))])
+
+  return Outside(around, up, out, laid_flat(around, 0), laid_flat(up, 1))
+
+
+def sheet(height: float, design: Design) -> Sheet:
   gap = 0.01
-  inside = height + gap
+  shape = outside(height, design)
+  inside = shape.flat_up[-1] + gap
   rim = inside + height + gap
   floor = rim + 0.02 + gap
   return Sheet(
-    size=(AROUND, floor + WIDTH),
+    size=(max(shape.flat_around[-1], AROUND), floor + WIDTH),
     outside=(0, 0),
     inside=(0, inside),
     rim=(0, rim),
@@ -218,9 +248,14 @@ def crate_mesh(height: float, design: Design) -> Mesh:
   """The surface that is seen. It is closed, so that it has an inside and an outside."""
   if not 0.1 <= height <= 0.42:
     raise ValueError(f"a euro box is 0.1 to 0.42 m high, not {height}")
-  raised, holes = ribs(height, design), handle_holes(height, design)
-  around, up, up_inside = _grid(height, raised, holes)
-  parts, surface = sheet(height), _Surface()
+  holes = handle_holes(height, design)
+  around, up, out, flat_around, flat_up = outside(height, design)
+  parts, surface = sheet(height, design), _Surface()
+  bend = 1 - np.sin(np.linspace(0, np.pi / 2, 5))
+  up_inside = [height - _ROUND * bend, FLOOR + _FILLET * bend]
+  for _, hole in holes:  # the same rows as outside, to join them
+    up_inside.append(up[(up > hole.bottom - 0.002) & (up < hole.top + 0.002)])
+  up_inside = _lines(up_inside, FLOOR, height)
 
   def wall(rows: np.ndarray, out: np.ndarray, edge: float) -> np.ndarray:
     """Points of one face of the wall, (around, rows), as numbers."""
@@ -251,21 +286,19 @@ def crate_mesh(height: float, design: Design) -> Mesh:
       keep &= ~(beside[:, None] & (z > hole.bottom) & (z < hole.top))
     return keep
 
-  def places(rows: np.ndarray, corner: tuple[float, float]) -> np.ndarray:
-    return np.stack(np.meshgrid(around, rows, indexing="ij"), -1) + corner
+  def places(columns, rows, corner: tuple[float, float]) -> np.ndarray:
+    return np.stack(np.meshgrid(columns, rows, indexing="ij"), -1) + corner
 
-  out = relief(raised, around[:, None], up[None])
-  out = out - _rounded(height - up, _ROUND) - _rounded(up, _ROUND)
   outer = wall(up, out, -_HOLE_EDGE)
   out = _rounded(height - up_inside, _ROUND) - _rounded(up_inside - FLOOR, _FILLET)
   inner = wall(up_inside, np.broadcast_to(out, (len(around), len(out))), _HOLE_EDGE)
 
-  surface.add_grid(outer, places(up, parts.outside), kept(up))
+  surface.add_grid(outer, places(flat_around, flat_up, parts.outside), kept(up))
   surface.add_grid(
-    inner[::-1], places(up_inside, parts.inside)[::-1], kept(up_inside)[::-1]
+    inner[::-1], places(around, up_inside, parts.inside)[::-1], kept(up_inside)[::-1]
   )
   rim = np.stack([outer[:, -1], inner[:, -1]], 1)
-  surface.add_grid(rim, places(np.array([0.002, 0.018]), parts.rim))
+  surface.add_grid(rim, places(around, [0.002, 0.018], parts.rim))
   surface.add_cap(inner[:-1, 0], around[:-1], FLOOR, parts.floor)
   surface.add_cap(outer[:-1, 0], around[:-1], 0, parts.underside)
   for number, (side, hole) in enumerate(holes):
@@ -319,12 +352,11 @@ def label_mesh(height: float, design: Design) -> Mesh:
 
 def _grid(
   height: float, raised: list[Rib], holes: list[tuple[int, Hole]]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-  """Lines around the crate, and rows up its outside and its inside, wherever it bends."""
+) -> tuple[np.ndarray, np.ndarray]:
+  """Lines around the crate and rows up its outside, wherever it bends."""
   bend = 1 - np.sin(np.linspace(0, np.pi / 2, 5))
   edge = np.array([0, _STEEP, _STEEP + _BEVEL])
   around, up = [], [height - _ROUND * bend, _ROUND * bend]
-  inside = [height - _ROUND * bend, FLOOR + _FILLET * bend]
   for rib in raised:
     if rib.end - rib.start < AROUND:
       around += [(rib.start + edge) % AROUND, (rib.end - edge) % AROUND]
@@ -335,11 +367,7 @@ def _grid(
   for side, hole in holes:
     around += [MIDDLES[side] + hole.left + edge, MIDDLES[side] + hole.right - edge]
     up += [hole.bottom + edge, hole.top - edge]
-  up = _lines(up, 0, height)
-  for _, hole in holes:
-    near = (up > hole.bottom - 0.002) & (up < hole.top + 0.002)
-    inside.append(up[near])
-  return _lines(around, 0, AROUND), up, _lines(inside, FLOOR, height)
+  return _lines(around, 0, AROUND), _lines(up, 0, height)
 
 
 def _lines(places: list[np.ndarray], first: float, last: float) -> np.ndarray:

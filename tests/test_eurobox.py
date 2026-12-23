@@ -11,8 +11,11 @@ from pal_mjlab.tasks.manipulation.eurobox.shape import (
   INNER_LENGTH,
   INNER_WIDTH,
   MIDDLES,
+  SIDE,
+  WALL,
   crate_mesh,
   handle_holes,
+  outside,
   sheet,
 )
 from pal_mjlab.tasks.manipulation.eurobox.spec import eurobox_spec, eurobox_weight
@@ -183,7 +186,7 @@ def test_the_inside_is_darker_the_deeper_it_is():
   """The shares of open sky agree with rays through the opening of a plain box."""
   height, deep = 0.32, 0.3
   arrives = plastic(height, "ribbed", 0.3)["orm"][..., 0] / 255
-  parts = sheet(height)
+  parts = sheet(height, "ribbed")
 
   def at(corner, x, y) -> float:
     column = int((corner[0] + x) / parts.size[0] * arrives.shape[1])
@@ -207,3 +210,20 @@ def test_the_inside_is_darker_the_deeper_it_is():
   assert (
     at(parts.floor, 0.03, 0.03) < floor < at(parts.outside, MIDDLES[1] + 0.15, 0.15)
   )
+
+
+def test_hollows_between_the_ribs_are_dark():
+  """The sides of the ribs have texture of their own, darkest where they meet the wall."""
+  shape, parts = outside(0.24, "ribbed"), sheet(0.24, "ribbed")
+  arrives = plastic(0.24, "ribbed", 0.3)["orm"][..., 0] / 255
+
+  def at(around: float, up: float = 0.15) -> float:
+    x = np.interp(around, shape.around, shape.flat_around) / parts.size[0]
+    y = np.interp(up, shape.up, shape.flat_up) / parts.size[1]
+    return arrives[int(y * arrives.shape[0]), int(x * arrives.shape[1])]
+
+  edge = MIDDLES[1] + 0.0585 + 0.0015  # of an upright rib of the long side
+  top, foot, panel = at(edge - 0.0015), at(edge + 0.0002), at(edge + 0.09)
+  assert foot < 0.8 * panel and top > 0.9 and panel > 0.9
+  widths = np.diff(np.interp([edge - 0.0005, edge], shape.around, shape.flat_around))
+  assert widths[0] > 0.8 * (SIDE - WALL)

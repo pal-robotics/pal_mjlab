@@ -18,6 +18,7 @@ from pal_mjlab.tasks.manipulation.eurobox.shape import (
   WIDTH,
   Design,
   Sheet,
+  outside,
   relief,
   ribs,
   sheet,
@@ -47,7 +48,7 @@ def plastic(height: float, design: Design, wear: float) -> dict[str, np.ndarray]
   "colour_0" and so on, one for each of `BLUES`, are sRGB. "normal" and "orm" are linear; the
   second is the light from around that arrives, roughness and metalness.
   """
-  parts, rng = sheet(height), np.random.default_rng(round(100 * wear))
+  parts, rng = sheet(height, design), np.random.default_rng(round(100 * wear))
   open_sky, edge, proud, soft, patchy, fine = _crate_maps(height, design)
   hollow = 1 - open_sky
   scratches, scuffs = _marks(rng, parts, proud)
@@ -105,14 +106,19 @@ def _crate_maps(height: float, design: Design) -> tuple[np.ndarray, ...]:
   From 0 to 1, the share of the light from around that arrives, how close it is to an edge,
   and how much it is rubbed against; and three sizes of noise.
   """
-  parts, rng = sheet(height), np.random.default_rng(0)
+  parts, rng = sheet(height, design), np.random.default_rng(0)
   across = (np.arange(_WIDE) + 0.5) / _WIDE * parts.size[0]
   up = (np.arange(_HIGH) + 0.5)[:, None] / _HIGH * parts.size[1]
   metre = np.array([_HIGH / parts.size[1], _WIDE / parts.size[0]])
   open_sky, edge, proud = np.ones((_HIGH, _WIDE)), *np.zeros((2, _HIGH, _WIDE))
 
-  rows = up[:, 0] < height
-  out = relief(ribs(height, design), across, up[rows])
+  shape = outside(height, design)
+  rows = up[:, 0] < shape.flat_up[-1]
+  out = relief(
+    ribs(height, design),
+    np.interp(across, shape.flat_around, shape.around),
+    np.interp(up[rows], shape.flat_up, shape.up),
+  )
   for reach, much in ((0.003, 0.4), (0.01, 0.6)):
     lower = np.clip(_smooth(out, reach * metre) - out, 0, None) / SIDE
     open_sky[rows] *= 1 - much * lower / (lower + 0.15)

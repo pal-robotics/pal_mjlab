@@ -47,7 +47,9 @@ def eurobox_spec(
   add_materials(spec, height, design)
   body = spec.worldbody.add_body(name="eurobox")
   body.add_freejoint()
-  _add_mesh(spec, body, "eurobox", crate_mesh(height, design), sheet(height).size)
+  _add_mesh(
+    spec, body, "eurobox", crate_mesh(height, design), sheet(height, design).size
+  )
   if with_label:
     _add_mesh(spec, body, "label", label_mesh(height, design), (1, 1))
   spec.geom("eurobox").mass = eurobox_weight(height)
