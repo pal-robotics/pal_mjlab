@@ -36,7 +36,7 @@ MATERIALS = {
 """What `randomize_look` may change here."""
 
 
-def _table_spec() -> mujoco.MjSpec:
+def table_spec() -> mujoco.MjSpec:
   spec = mujoco.MjSpec()
   spec.add_material(name="top", rgba=[0.55, 0.38, 0.24, 1], roughness=0.5, metallic=0)
   spec.add_material(name="legs", rgba=[0.62, 0.63, 0.65, 1], roughness=0.3, metallic=1)
@@ -89,7 +89,7 @@ def _object_cfg(shape, size, rgba, roughness, metallic, pos) -> EntityCfg:
   return EntityCfg(spec_fn=spec_fn, init_state=EntityCfg.InitialStateCfg(pos=position))
 
 
-def _dressed_robot_spec() -> mujoco.MjSpec:
+def dressed_robot_spec() -> mujoco.MjSpec:
   spec = get_kangaroo_moving_grippers_robot_cfg().spec_fn()
   dress(spec)
   return spec
@@ -109,11 +109,11 @@ def manipulation_scene_cfg(
     entities={
       "robot": replace(
         robot,
-        spec_fn=_dressed_robot_spec,
+        spec_fn=dressed_robot_spec,
         init_state=replace(robot.init_state, joint_pos=joint_pos),
       ),
       "table": EntityCfg(
-        spec_fn=_table_spec,
+        spec_fn=table_spec,
         init_state=EntityCfg.InitialStateCfg(pos=(TABLE_EDGE, 0, 0)),
       ),
       "box": _object_cfg(box, [0.08, 0.1, 0.06], red, 0.5, 0, (0.24, 0.02, 0.06)),
