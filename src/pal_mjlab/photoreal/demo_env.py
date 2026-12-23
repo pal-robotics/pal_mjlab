@@ -14,7 +14,7 @@ from mjlab.envs.mdp.events import reset_scene_to_default
 from mjlab.managers.event_manager import EventTermCfg, requires_model_fields
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
-from mjlab.sim import MujocoCfg, SimulationCfg
+from mjlab.sim import SimulationCfg
 from mjlab.tasks.manipulation.mdp.observations import camera_rgb
 from mjlab.terrains import TerrainEntityCfg
 
@@ -29,6 +29,7 @@ from pal_mjlab.photoreal.demo_scene import (
 )
 from pal_mjlab.photoreal.randomize import VARIED, PhotorealRanges, randomize_look
 from pal_mjlab.photoreal.sensor import PhotorealCamera, PhotorealCameraCfg
+from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import grasping_solver_cfg
 from pal_mjlab.tasks.manipulation.mdp.actions import UpperBodyActionCfg
 
 if TYPE_CHECKING:
@@ -159,9 +160,7 @@ def demo_env_cfg(
       "look": EventTermCfg(func=randomize_look, mode="reset", params=look),
     },
     terminations={"time_out": TerminationTermCfg(func=time_out, time_out=True)},
-    sim=SimulationCfg(
-      nconmax=120, njmax=600, mujoco=MujocoCfg(timestep=0.005, iterations=10)
-    ),
+    sim=SimulationCfg(nconmax=120, njmax=600, mujoco=grasping_solver_cfg()),
     decimation=4,
     episode_length_s=episode_length_s,
   )

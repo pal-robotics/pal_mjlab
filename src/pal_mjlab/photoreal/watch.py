@@ -20,7 +20,7 @@ from pal_mjlab.tasks.manipulation.mdp.motions import MotionPlayer
 
 _ENLARGE = 3
 """Times the size that the policy sees."""
-_LOW_TABLE = TableRanges(height=(0.5, 0.5), box_side=(0.05, 0.1))
+_LOW_TABLE = TableRanges(height=(0.47, 0.47), box_side=(0.05, 0.1))
 """Low enough for the arms to move over it and what is on it."""
 
 

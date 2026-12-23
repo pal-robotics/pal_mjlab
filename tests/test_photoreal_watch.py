@@ -1,5 +1,6 @@
 """The live view shows what the camera sees, of a robot that plays motions."""
 
+import mujoco
 import numpy as np
 import pytest
 import warp as wp
@@ -70,6 +71,13 @@ def test_a_reset_shows_another_place(viewer) -> None:
   assert rooms.yaw.numpy() != yaw
 
 
+def test_the_objects_can_be_grasped(viewer) -> None:
+  solver = viewer.env.unwrapped.sim.mj_model.opt
+
+  assert solver.cone == mujoco.mjtCone.mjCONE_ELLIPTIC
+  assert solver.impratio == 100
+
+
 def test_the_table_stays_below_the_arms(viewer) -> None:
   env = viewer.env.unwrapped
   top = env.scene["table"].indexing.geom_ids[0]
@@ -78,5 +86,5 @@ def test_the_table_stays_below_the_arms(viewer) -> None:
     viewer.reset_environment()
 
     place, half = env.sim.data.geom_xpos[0], env.sim.model.geom_size[0]
-    assert (place[top, 2] + half[top, 2]).item() == pytest.approx(0.5)
-    assert (place[box, 2] + half[box, 2]).item() < 0.61
+    assert (place[top, 2] + half[top, 2]).item() == pytest.approx(0.47)
+    assert (place[box, 2] + half[box, 2]).item() < 0.58
