@@ -244,7 +244,20 @@ def test_boxes_are_cardboard_and_crates_blue(env) -> None:
   for height in (120, 170, 240, 320):
     blues = camera.find_materials(worn[f"crate_{height}/plastic"])
     assert len(blues) > 1 and names(int(blues[0])).name.startswith(f"crate_{height}/")
-    assert f"label_{height}" in " ".join(env.event_manager.active_terms["reset"])
+
+
+@needs_gpu
+def test_some_crates_have_a_label(env) -> None:
+  env.reset(seed=3)
+  shown = []
+  for height in (120, 170, 240, 320):
+    crate = env.scene[f"crate_{height}"]
+    label = crate.indexing.geom_ids[crate.find_geoms("label")[0][0]]
+    ahead = env.sim.model.geom_pos[:, label, 0]
+    shown.append(ahead < env.sim.get_default_field("geom_pos")[label, 0] + 1e-4)
+  shown = torch.stack(shown)
+  assert (shown == shown[0]).all(), "one draw for all, as only one is in use"
+  assert 0.3 < shown[0].float().mean() < 1
 
 
 def _runner(env: ManagerBasedRlEnv, folder: Path | None = None) -> ImageRunner:

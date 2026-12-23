@@ -136,13 +136,13 @@ def look_events() -> dict[str, EventTermCfg]:
     "box/paint": "photoreal_Cardboard.*",
     "robot/photoreal_.*": "",
   }
-  events = {}
   for name in CRATE_ENTITIES:
     materials |= eurobox_materials(name)
-    events[name.replace("crate", "label")] = EventTermCfg(
-      func=randomize_label, mode="reset", params={**seen, "entity_name": name}
-    )
-  events["look"] = EventTermCfg(
-    func=randomize_look, mode="reset", params={**seen, "materials": materials}
+  label, look = (
+    {**seen, "entity_name": CRATE_ENTITIES},
+    {**seen, "materials": materials},
   )
-  return events
+  return {
+    "label": EventTermCfg(func=randomize_label, mode="reset", params=label),
+    "look": EventTermCfg(func=randomize_look, mode="reset", params=look),
+  }
