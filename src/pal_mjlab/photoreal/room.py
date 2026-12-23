@@ -10,14 +10,20 @@ import numpy as np
 import torch
 import warp as wp
 
-from pal_mjlab.photoreal.cubemap import FACE_PIXELS, face_pixel, srgb_to_linear
+from pal_mjlab.photoreal.cubemap import (
+  FACE_PIXELS,
+  face_directions,
+  face_pixel,
+  srgb_to_linear,
+)
 from pal_mjlab.photoreal.light import (
-  LOWEST_LIGHT,
   PEAK,
   MainLight,
-  highlight,
+  glowing,
+  is_near_white,
   map_directions,
   split_light,
+  whiteness,
 )
 from pal_mjlab.photoreal.scene_pack import PROBE_OFFSETS, ScenePack
 
@@ -35,6 +41,8 @@ _RIM = 3
 _TABLE_HEIGHT = 0.9
 _BOUNCE = 0.35
 """Share of the light that things in the way pass on themselves."""
+_LAMP_ROWS = 256
+"""Height of the maps in which lamps and windows are told from other white things."""
 _DIMMEST_WHITE = 0.6
 """A scan whose brightest parts are darker than this shows no lamp or window."""
 wp.set_module_options(
@@ -44,14 +52,13 @@ wp.set_module_options(
 
 @wp.struct
 class Panoramas:
-  colour: wp.array4d[
-    wp.uint32
-  ]  # sRGB, red in the lowest byte; the highest: see _mark_rims
+  # sRGB, red in the lowest byte. Of the highest, the lowest bit says that it is a rim, see
+  # _mark_rims, and the others how much it glows, see _mark_lamps.
+  colour: wp.array4d[wp.uint32]
   distance: wp.array4d[wp.float16]
   position: wp.array[wp.vec3]
   nearest: wp.array[wp.float32]  # the smallest distance in each panorama
   to_linear: wp.array[wp.float32]
-  white: wp.array[wp.float32]  # of each spot: the brightest that its scan could store
 
 
 @wp.struct
@@ -118,9 +125,32 @@ class RoomPool:
     levels = srgb_to_linear(np.arange(256) / 255).astype(np.float32)
     images.to_linear = wp.array(levels, device=device)
     whites = {id(pack): _white(pack) for pack in loaded}
-    self._whites = [whites[id(pack)] for pack, _ in chosen]
-    images.white = wp.array(self._whites, dtype=wp.float32, device=device)
     self.panoramas = images
+    self._find_lamps([whites[id(pack)] for pack, _ in chosen])
+
+  def _find_lamps(self, whites: Sequence[float]) -> None:
+    """Mark what can be made brighter than the scan could store, for every spot.
+
+    Args:
+      whites: how bright that is, for each spot.
+    """
+    images, device = self.panoramas, self.spot_points.device
+    lamps = np.array(
+      [
+        glowing(is_near_white(self._unrolled(spot, 1.0, _LAMP_ROWS)[..., :3], white))
+        for spot, white in enumerate(whites)
+      ]
+    )
+    towards = wp.array(face_directions().astype("f4"), dtype=wp.vec3, device=device)
+    inputs = [
+      images.distance,
+      images.position,
+      images.to_linear,
+      wp.array(whites, dtype=wp.float32, device=device),
+      wp.array(lamps, dtype=wp.bool, device=device),
+      towards,
+    ]
+    wp.launch(_mark_lamps, images.colour.shape, inputs, [images.colour], device=device)
 
   @cached_property
   def lights(self) -> list[tuple[np.ndarray, MainLight | None]]:
@@ -190,7 +220,7 @@ class RoomPool:
     """(height, 2 height, 4): the colour of what the scan has, and how much it covers."""
     device = self.spot_points.device
     light = wp.zeros((height, 2 * height), dtype=wp.vec4, device=device)
-    inputs = [self.panoramas, spot * PROBES, self._whites[spot], peak]
+    inputs = [self.panoramas, spot * PROBES, peak]
     wp.launch(_unroll, light.shape, inputs, [light], device=device)
     return light.numpy()
 
@@ -303,19 +333,33 @@ def _distance_at(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.f
 
 
 @wp.func
-def _light(
-  images: Panoramas, probe: wp.int32, face: wp.int32, row: wp.int32, column: wp.int32
-) -> wp.vec3:
-  packed = images.colour[probe, face, row, column]
+def _unpack(packed: wp.uint32, to_linear: wp.array[wp.float32]) -> wp.vec3:
   return wp.vec3(
-    images.to_linear[wp.int32(packed & wp.uint32(255))],
-    images.to_linear[wp.int32((packed >> wp.uint32(8)) & wp.uint32(255))],
-    images.to_linear[wp.int32((packed >> wp.uint32(16)) & wp.uint32(255))],
+    to_linear[wp.int32(packed & wp.uint32(255))],
+    to_linear[wp.int32((packed >> wp.uint32(8)) & wp.uint32(255))],
+    to_linear[wp.int32((packed >> wp.uint32(16)) & wp.uint32(255))],
   )
 
 
 @wp.func
-def _colour_at(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.vec3:
+def _light(
+  images: Panoramas,
+  probe: wp.int32,
+  face: wp.int32,
+  row: wp.int32,
+  column: wp.int32,
+  peak: wp.float32,
+) -> wp.vec3:
+  """Of one pixel. Lamps and windows are up to `peak` times brighter than was stored."""
+  packed = images.colour[probe, face, row, column]
+  glow = wp.float32(packed >> wp.uint32(25)) / 127.0
+  return (1.0 + (peak - 1.0) * glow) * _unpack(packed, images.to_linear)
+
+
+@wp.func
+def _colour_at(
+  images: Panoramas, probe: wp.int32, direction: wp.vec3, peak: wp.float32
+) -> wp.vec3:
   n = images.colour.shape[2]
   pixel = face_pixel(direction, n)
   face = wp.int32(pixel[0])
@@ -323,13 +367,13 @@ def _colour_at(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.vec
   top = wp.clamp(wp.int32(wp.floor(pixel[2])), 0, n - 2)
   u, v = pixel[1] - wp.float32(left), pixel[2] - wp.float32(top)
   upper = wp.lerp(
-    _light(images, probe, face, top, left),
-    _light(images, probe, face, top, left + 1),
+    _light(images, probe, face, top, left, peak),
+    _light(images, probe, face, top, left + 1, peak),
     u,
   )
   lower = wp.lerp(
-    _light(images, probe, face, top + 1, left),
-    _light(images, probe, face, top + 1, left + 1),
+    _light(images, probe, face, top + 1, left, peak),
+    _light(images, probe, face, top + 1, left + 1, peak),
     u,
   )
   return wp.lerp(upper, lower, v)
@@ -337,7 +381,7 @@ def _colour_at(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.vec
 
 @wp.kernel
 def _mark_rims(distance: wp.array4d[wp.float16], colour: wp.array4d[wp.uint32]):
-  """Mark the pixels right beside something nearer, in the highest byte of their colour.
+  """Mark the pixels right beside something nearer.
 
   Things in a scan fade out at their rims, so these pixels have some of its colour.
   """
@@ -354,6 +398,43 @@ def _mark_rims(distance: wp.array4d[wp.float16], colour: wp.array4d[wp.uint32]):
     colour[probe, face, row, column] |= wp.uint32(1) << wp.uint32(24)
 
 
+@wp.kernel
+def _mark_lamps(
+  distance: wp.array4d[wp.float16],
+  position: wp.array[wp.vec3],
+  to_linear: wp.array[wp.float32],
+  whites: wp.array[wp.float32],
+  lamps: wp.array3d[wp.bool],
+  towards: wp.array3d[wp.vec3],
+  colour: wp.array4d[wp.uint32],
+):
+  """Mark how much each pixel glows, from 0 to 127, where the spot's map has a lamp.
+
+  The map is what the spot's first panorama sees, so the others look where their pixels are
+  from there.
+  """
+  probe, face, row, column = wp.tid()
+  spot = probe // PROBES
+  packed = colour[probe, face, row, column] & wp.uint32((1 << 25) - 1)
+  glow = whiteness(_unpack(packed, to_linear), whites[spot])
+  away = wp.float32(distance[probe, face, row, column])
+  if glow > 0.0 and away > 0.0:
+    point = position[probe] + away * towards[face, row, column]
+    out = wp.normalize(point - position[spot * PROBES])
+    rows = lamps.shape[1]
+    down = wp.acos(wp.clamp(out[2], -1.0, 1.0)) / wp.pi * wp.float32(rows)
+    left = (wp.pi - wp.atan2(out[1], out[0])) / wp.pi * wp.float32(rows)
+    y, x = wp.int32(wp.floor(down)), wp.int32(wp.floor(left))
+    # The map is coarser, so the pixels on a lamp's rim may land just beside it.
+    beside = wp.bool(False)
+    for k in range(9):
+      i = wp.clamp(y + k // 3 - 1, 0, rows - 1)
+      beside = beside or lamps[spot, i, (x + k % 3 - 1 + 2 * rows) % (2 * rows)]
+    if beside:
+      packed |= wp.uint32(127.0 * glow + 0.5) << wp.uint32(25)
+  colour[probe, face, row, column] = packed
+
+
 @wp.func
 def _is_rim(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.bool:
   n = images.colour.shape[2]
@@ -361,11 +442,13 @@ def _is_rim(images: Panoramas, probe: wp.int32, direction: wp.vec3) -> wp.bool:
   column = wp.clamp(wp.int32(wp.round(pixel[1])), 0, n - 1)
   row = wp.clamp(wp.int32(wp.round(pixel[2])), 0, n - 1)
   packed = images.colour[probe, wp.int32(pixel[0]), row, column]
-  return (packed >> wp.uint32(24)) != wp.uint32(0)
+  return ((packed >> wp.uint32(24)) & wp.uint32(1)) != wp.uint32(0)
 
 
 @wp.func
-def _surface_colour(images: Panoramas, probe: wp.int32, point: wp.vec3) -> wp.vec3:
+def _surface_colour(
+  images: Panoramas, probe: wp.int32, point: wp.vec3, peak: wp.float32
+) -> wp.vec3:
   """Colour of the surface at a point that the panorama sees, relative to its centre.
 
   Of the four pixels around it, only those that show this surface count. Otherwise the rims
@@ -384,10 +467,10 @@ def _surface_colour(images: Panoramas, probe: wp.int32, point: wp.vec3) -> wp.ve
     if (
       wp.abs(wp.float32(images.distance[probe, face, row, column]) - away) < 0.05 * away
     ):
-      colour += share * _light(images, probe, face, row, column)
+      colour += share * _light(images, probe, face, row, column, peak)
       total += share
   if total < 0.05:
-    return _colour_at(images, probe, point)
+    return _colour_at(images, probe, point, peak)
   return colour / total
 
 
@@ -543,6 +626,7 @@ def _look(
   camera: wp.vec3,
   direction: wp.vec3,
   guesses: wp.vec3,
+  peak: wp.float32,
 ) -> wp.vec3:
   """Linear colour of the room along a ray, from the panoramas that see where it ends.
 
@@ -569,7 +653,7 @@ def _look(
     # Mostly at the rim of something, where the search flips between it and what is behind.
     t = _settle(images, closest, start, direction, _HOLE)
     t = wp.min(t, _settle_once(images, closest, start, direction, t))
-    return _colour_at(images, closest, start + direction * t)
+    return _colour_at(images, closest, start + direction * t, peak)
 
   colour, total = wp.vec3(0.0), wp.float32(0.0)
   for i in range(PROBES):
@@ -579,7 +663,7 @@ def _look(
       weight = 1.0 / (wp.length_sq(start) + 1e-6)
       if _is_rim(images, spot * PROBES + i, point):
         weight *= 0.01  # another panorama may see it clean
-      colour += weight * _surface_colour(images, spot * PROBES + i, point)
+      colour += weight * _surface_colour(images, spot * PROBES + i, point, peak)
       total += weight
   return colour / total
 
@@ -687,10 +771,7 @@ def _room_light(
     x = wp.float32(column) + (wp.float32(k % samples) + 0.5) / wp.float32(samples)
     y = wp.float32(row) + (wp.float32(k // samples) + 0.5) / wp.float32(samples)
     direction = ray_in_room(cameras, i, x, y, width, height)
-    light = _look(images, cameras.spot[i], camera, direction, guesses)
-    if peak > 1.0 and direction[2] > LOWEST_LIGHT:
-      light = highlight(light, images.white[cameras.spot[i]], peak)
-    room += light
+    room += _look(images, cameras.spot[i], camera, direction, guesses, peak)
   return room / wp.float32(samples * samples)
 
 
@@ -849,7 +930,6 @@ def _pack_srgb(
 def _unroll(
   images: Panoramas,
   probe: wp.int32,
-  white: wp.float32,
   peak: wp.float32,
   light: wp.array2d[wp.vec4],
 ):
@@ -868,8 +948,6 @@ def _unroll(
       across = wp.sin(down)
       direction = wp.vec3(across * wp.cos(left), across * wp.sin(left), wp.cos(down))
       if _scanned_at(images, probe, direction) > 0.0:
-        colour = _colour_at(images, probe, direction)
-        if direction[2] > LOWEST_LIGHT:
-          colour = highlight(colour, white, peak)
+        colour = _colour_at(images, probe, direction, peak)
         total += wp.vec4(colour[0], colour[1], colour[2], 1.0)
   light[row, column] = total / 16.0

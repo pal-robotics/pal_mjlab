@@ -9,7 +9,8 @@ from scipy import ndimage
 PEAK = 12.0
 """How many times brighter than white paper lamps and windows are taken to be."""
 LOWEST_LIGHT = -0.17
-"""Sine of 10 degrees below the horizon. White things further down are tables and floors."""
+"""Sine of 10 degrees below the horizon. White things further down are tables and floors,
+unless they are the lower end of a window."""
 _NEAR_WHITE = 0.85
 _BRIGHT = 3.0
 """The main light is this many times brighter than the mean of its room."""
@@ -43,10 +44,28 @@ def restore_highlights(
 
 
 @wp.func
-def highlight(linear: wp.vec3, white: wp.float32, peak: wp.float32) -> wp.vec3:
-  """`restore_highlights` for kernels."""
+def whiteness(linear: wp.vec3, white: wp.float32) -> wp.float32:
+  """For kernels: `restore_highlights` multiplies with 1 + (peak - 1) * this."""
   x = wp.clamp((wp.min(linear) / white - 0.85) / 0.15, 0.0, 1.0)
-  return linear * (1.0 + (peak - 1.0) * x * x * (3.0 - 2.0 * x))
+  return x * x * (3.0 - 2.0 * x)
+
+
+def is_near_white(linear: np.ndarray, white: float) -> np.ndarray:
+  """Where `restore_highlights` would change something."""
+  return linear.min(-1) / white > _NEAR_WHITE
+
+
+def glowing(bright: np.ndarray) -> np.ndarray:
+  """Which bright parts of a light map are lamps and windows, (h, 2h) bool.
+
+  Whole areas, so that no window is cut in two: those that are mostly above `LOWEST_LIGHT`.
+  """
+  unit, area = map_directions(len(bright))
+  areas = _connected(bright)
+  numbers = range(areas.max() + 1)
+  above = ndimage.sum(area * (unit[..., 2] > LOWEST_LIGHT), areas, numbers)
+  mostly = above > 0.5 * ndimage.sum(area, areas, numbers)
+  return bright & mostly[areas]
 
 
 def map_directions(height: int) -> tuple[np.ndarray, np.ndarray]:
@@ -70,7 +89,7 @@ def split_light(light_map: np.ndarray) -> tuple[np.ndarray, MainLight | None]:
   unit, area = map_directions(len(light_map))
   power = light_map @ _LUMINANCE * area
   bright = light_map @ _LUMINANCE > _BRIGHT * power.sum() / area.sum()
-  areas = _connected(bright & (unit[..., 2] > LOWEST_LIGHT))
+  areas = _connected(glowing(bright))
   if areas.max() == 0:
     return light_map, None
   main = areas == 1 + np.argmax(ndimage.sum(power, areas, range(1, areas.max() + 1)))

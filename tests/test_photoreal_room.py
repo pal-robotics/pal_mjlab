@@ -72,7 +72,9 @@ def _draw(pool, pack, spot, position, rotation, yaw, origin, foreground=None, **
   if out is None:
     out = wp.zeros((count, HEIGHT, WIDTH), dtype=wp.uint32, device=DEVICE)
   active = kwargs.pop("active", wp.ones(count, dtype=wp.int32, device=DEVICE))
-  linear = wp.zeros((count, HEIGHT, WIDTH), dtype=wp.vec3h, device=DEVICE)
+  linear = kwargs.pop("linear", None)
+  if linear is None:
+    linear = wp.zeros((count, HEIGHT, WIDTH), dtype=wp.vec3h, device=DEVICE)
   draw_room(
     pool,
     rooms,
@@ -326,6 +328,41 @@ def test_white_table_is_not_a_lamp(folder) -> None:
 
   assert pool.equirect(0, peak=12.0).max() < 1.01
   assert pool.lights[0][1] is None
+
+
+@needs_gpu
+def test_a_window_down_to_the_floor_has_no_line_across(tmp_path) -> None:
+  room = make_room(furniture=False)
+  x, y, z = room.position.T
+  door = (x > 3.45) & (abs(y - 0.5) < 0.8) & (z < 2.2)
+  room.rgba[door, :3] = 0.98
+  eye = np.array([0.0, 0.0, 1.385])
+  probes = bake_probes(room, eye + np.array(PROBE_OFFSETS))
+  clear = np.ones((1, HEADINGS), dtype=bool)
+  pack = ScenePack("door", "", "", 0.0, eye[2], np.zeros((1, 2)), clear, probes)
+  pack.save(tmp_path)
+  pool = RoomPool([tmp_path], device=DEVICE)
+
+  # Level, looking along +x: the door goes from 13 degrees up to 22 degrees down.
+  level = np.array([[[0, 0, -1], [-1, 0, 0], [0, 1, 0]]], dtype=float)
+  still = np.zeros(1)
+  linear = wp.zeros((1, HEIGHT, WIDTH), dtype=wp.vec3h, device=DEVICE)
+  _draw(
+    pool,
+    pack,
+    np.zeros(1, int),
+    eye[None],
+    level,
+    still,
+    np.zeros((1, 3)),
+    linear=linear,
+    peak=12.0,
+  )
+  door_column = linear.numpy()[0, :, WIDTH // 2 - 23, :].min(-1).astype(float)
+  shows = door_column > 0.8
+
+  assert shows.sum() > 80
+  assert door_column[shows][2:-2].min() > 6
 
 
 @needs_gpu

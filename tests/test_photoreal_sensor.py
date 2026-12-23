@@ -283,7 +283,8 @@ def test_light_and_room_turn_together(tmp_path) -> None:
   splats = make_room(furniture=False)
   # Bright on one side of where the camera will stand, dark on the other.
   spot, _ = find_spots(splats, find_floor(splats), HEAD[2], 1)
-  splats.rgba[:, :3] = np.where(splats.position[:, :1] > spot[0, 0], 0.95, 0.05)
+  # Not white, or half the room would be a lamp and overexpose the ball.
+  splats.rgba[:, :3] = np.where(splats.position[:, :1] > spot[0, 0], 0.7, 0.05)
   make_pack(splats, "half", "made up", "CC0", spots=1).save(tmp_path / "half")
   env = _make_env(tmp_path / "half", 2, foreground=None, ball=True)
   env.reset()

@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 import warp as wp
-from pal_mjlab.photoreal.light import highlight, restore_highlights, split_light
+from pal_mjlab.photoreal.light import (
+  glowing,
+  restore_highlights,
+  split_light,
+  whiteness,
+)
 
 UP = np.array([0.0, 0.0, 1.0])
 
@@ -78,6 +83,33 @@ def test_dark_room_has_no_main_light() -> None:
   assert light is None and (rest == 0).all()
 
 
+def tall_map(lowest: float, highest: float) -> np.ndarray:
+  """Something white, 30 degrees wide, between two elevations, in a dim room."""
+  unit, _ = directions()
+  azimuth = np.degrees(np.arctan2(unit[..., 1], unit[..., 0]))
+  elevation = np.degrees(np.arcsin(unit[..., 2]))
+  inside = (abs(azimuth) < 15) & (elevation > lowest) & (elevation < highest)
+  return np.where(inside[..., None], 1.0, 0.3).repeat(3, -1).astype(np.float32)
+
+
+def test_a_window_glows_down_to_the_floor() -> None:
+  white = tall_map(-35, 25).min(-1) > 0.9
+
+  assert (glowing(white) == white).all()
+
+
+def test_a_worktop_does_not_glow_at_its_far_end() -> None:
+  assert not glowing(tall_map(-50, -5).min(-1) > 0.9).any()
+
+
+def test_main_light_is_the_whole_window() -> None:
+  window = restore_highlights(tall_map(-35, 25), white=1.0)
+  rest, light = split_light(window)
+
+  assert light is not None and rest.max() < 0.31
+  assert angle_between(light.direction, towards(0, -5)) < 3.0
+
+
 def test_only_what_is_near_white_is_restored() -> None:
   assert restore_highlights(np.full((1, 1, 3), 0.6), white=1.0) == pytest.approx(0.6)
   assert restore_highlights(np.full((1, 1, 3), 0.8), white=0.8) == pytest.approx(9.6)
@@ -94,7 +126,7 @@ def _highlight(
   linear: wp.array[wp.vec3], white: wp.float32, peak: wp.float32, out: wp.array[wp.vec3]
 ):
   i = wp.tid()
-  out[i] = highlight(linear[i], white, peak)
+  out[i] = (1.0 + (peak - 1.0) * whiteness(linear[i], white)) * linear[i]
 
 
 def test_kernels_restore_the_same_highlights() -> None:
