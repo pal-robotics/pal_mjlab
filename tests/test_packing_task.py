@@ -17,6 +17,7 @@ from mjlab.utils.lab_api.math import quat_from_euler_xyz, quat_mul
 from onnx.reference import ReferenceEvaluator
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import TASK
+from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_env_cfg
 from pal_mjlab.tasks.manipulation.packing.progress import STAGES, stages
 from pal_mjlab.tasks.manipulation.packing.scene import build, crate_height, crate_pose
 from tensordict import TensorDict
@@ -241,6 +242,29 @@ def test_folders_and_robots_come_from_the_command_line() -> None:
 
 
 def test_playing_begins_at_the_real_start_without_noise() -> None:
-  played = load_env_cfg(TASK, play=True)
+  trained = packing_env_cfg(starts="there/starts.pt")
+  played = packing_env_cfg(starts="there/starts.pt", play=True)
+  assert trained.events["starts"].params["library"] == "there/starts.pt"
+  assert trained.observations["own"].enable_corruption
   assert played.events["starts"].params["library"] == ""
   assert not played.observations["own"].enable_corruption
+
+
+def test_packing_ends_the_episode_as_a_time_out(env) -> None:
+  """So that PPO counts the reward to come. Else it would learn not to finish."""
+  env.reset(seed=0)
+  layout = {name: value.clone() for name, value in env.extras["packing"].items()}
+  crate = crate_pose(env).clone()
+  crate[:, :3] -= env.scene.env_origins
+  box = crate.clone()
+  box[:, 2] += 0.021 + layout["box_half"][:, 2]
+  build(env, torch.arange(env.num_envs, device=env.device), layout, box, crate)
+  env.sim.forward()
+
+  for _ in range(55):
+    _, _, terminated, time_outs, _ = env.step(torch.zeros((env.num_envs, 18)))
+    if env.termination_manager.get_term("packed").any():
+      break
+
+  packed = env.termination_manager.get_term("packed")
+  assert packed.all() and time_outs[packed].all() and not terminated.any()
