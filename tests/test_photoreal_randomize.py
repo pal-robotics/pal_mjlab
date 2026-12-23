@@ -26,7 +26,7 @@ from pal_mjlab.photoreal.randomize import (
 from pal_mjlab.photoreal.scene_pack import make_pack
 from pal_mjlab.photoreal.sensor import randomize_room
 from photoreal_rooms import make_room
-from test_photoreal_sensor import _make_env, _step
+from test_photoreal_sensor import _make_env, _make_library, _step
 
 pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
 
@@ -82,7 +82,9 @@ def test_switched_off_only_the_room_changes(folder, look_env) -> None:
   assert changed.float().std() > 10
 
 
-@pytest.mark.parametrize("name", [f.name for f in fields(VARIED) if f.name != "colour"])
+@pytest.mark.parametrize(
+  "name", [f.name for f in fields(VARIED) if f.name not in ("colour", "materials")]
+)
 def test_each_quantity_changes_every_image(look_env, name) -> None:
   limits = getattr(VARIED, name)
   if name == "own_colour":
@@ -119,8 +121,6 @@ def test_only_what_is_reset_changes(look_env) -> None:
   assert not torch.equal(before[1][1], state()[1][1])
 
 
-def test_an_environment_does_not_depend_on_how_many_there_are(folder, look_env) -> None:
-  few, many = _film(look_env, VARIED), _film(_look_env(folder, 9), VARIED)
 def test_resetting_one_leaves_the_exposure_of_the_others(look_env) -> None:
   _film(look_env, VARIED)  # its last step drew everyone
   camera, others = look_env.scene["camera"], [0, 2, 3]
@@ -168,6 +168,8 @@ def test_a_range_in_stops_cannot_start_at_nothing(look_env) -> None:
     _film(look_env, replace(UNCHANGED, light_strength=(0, 1)))
 
 
+def test_an_environment_does_not_depend_on_how_many_there_are(folder, look_env) -> None:
+  few, many = _film(look_env, VARIED), _film(_look_env(folder, 9), VARIED)
 
   # Environments stand elsewhere in the world then, which rounds a few pixels differently.
   apart = (few.int() - many[:4].int()).abs()

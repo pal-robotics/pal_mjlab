@@ -44,6 +44,8 @@ class PhotorealRanges:
   """Degrees about each axis."""
   zoom: Range = (0.98, 1.02)
   """Times the field of view."""
+  materials: bool = True
+  """Whether tables and objects change their material."""
   colour: Range = (0.6, 1.0)
   """Times the colour of a material from the folder of textures."""
   own_colour: Range = (0.6, 1.7)
@@ -65,6 +67,7 @@ UNCHANGED = PhotorealRanges(
   camera_shift=(0, 0),
   camera_turn=(0, 0),
   zoom=(1, 1),
+  materials=False,
   colour=(1, 1),
   own_colour=(1, 1),
 )
@@ -122,7 +125,7 @@ def randomize_look(
   for pattern, use in (materials or {}).items():
     changed = camera.find_materials(pattern)
     draw = camera.dice.roll(env_ids, 5 * len(changed)).view(len(env_ids), -1, 5)
-    if use:
+    if use and ranges.materials:
       choice = camera.materials[use]
       like = choice[(draw[..., 0] * len(choice)).long()]
     else:
@@ -166,9 +169,12 @@ def black_body(kelvin: torch.Tensor) -> torch.Tensor:
 
 
 def _between(draw: torch.Tensor, limits: Range, in_stops: bool = False) -> torch.Tensor:
-  low, high = np.log(limits) if in_stops else limits
-  value = float(low) + (float(high) - float(low)) * draw
-  return torch.exp(value) if in_stops else value
+  if in_stops and limits[0] != limits[1]:
+    if limits[0] <= 0:
+      raise ValueError(f"{limits} is drawn in stops, so it has to start above 0")
+    return torch.exp(_between(draw, tuple(np.log(limits))))
+  low, high = limits
+  return float(low) + (float(high) - float(low)) * draw
 
 
 def _any_colour(draw: torch.Tensor) -> torch.Tensor:
@@ -186,10 +192,12 @@ class _Numbers:
     self._drawn, self._used = drawn, 0
 
   def evenly(self, limits: Range, count: int = 0) -> torch.Tensor:
-    here = self._used
-    self._used += max(count, 1)
-    draw = self._drawn[:, here : self._used] if count else self._drawn[:, here]
-    return _between(draw, limits)
+    return _between(self._next(count), limits)
 
   def stops(self, limits: Range) -> torch.Tensor:
-    return torch.exp(self.evenly((float(np.log(limits[0])), float(np.log(limits[1])))))
+    return _between(self._next(0), limits, in_stops=True)
+
+  def _next(self, count: int) -> torch.Tensor:
+    here = self._used
+    self._used += max(count, 1)
+    return self._drawn[:, here : self._used] if count else self._drawn[:, here]

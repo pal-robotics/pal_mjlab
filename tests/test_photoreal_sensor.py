@@ -97,6 +97,7 @@ def _make_env(
   room=True,
   turned=False,
   look=None,
+  textures="",
 ):
   """A head that floats at camera height, 50 Hz control over 200 Hz physics."""
   entities = {
@@ -109,7 +110,11 @@ def _make_env(
       spec_fn=_ball_spec, init_state=EntityCfg.InitialStateCfg(pos=(1.1, 0.05, 0.85))
     )
   camera = PhotorealCameraCfg(
-    name="camera", mount=MOUNT, packs=(str(folder),), foreground=foreground
+    name="camera",
+    mount=MOUNT,
+    packs=(str(folder),),
+    foreground=foreground,
+    textures=textures,
   )
   cfg = ManagerBasedRlEnvCfg(
     scene=SceneCfg(
@@ -336,7 +341,8 @@ def test_swapped_rooms_look_as_if_they_had_always_been_there(folder, tmp_path) -
   assert torch.equal(after, fresh) and not torch.equal(before, fresh)
 
 
-def test_materials_are_listed_by_use(folder, tmp_path) -> None:
+def _make_library(folder: Path) -> None:
+  """Three black materials."""
   library = {"_source": "made up"}
   for name, uses in {
     "oak": ["table"],
@@ -345,9 +351,26 @@ def test_materials_are_listed_by_use(folder, tmp_path) -> None:
   }.items():
     (tmp_path / name).mkdir()
     colour = np.zeros((8, 8, 3), np.uint8)
-    Image.fromarray(colour).save(tmp_path / name / "colour.png")
+    Image.fromarray(colour).save(folder / name / "colour.png")
     library[name] = {"for": uses, "metres": 1.0}
-  (tmp_path / "library.json").write_text(json.dumps(library))
+  (folder / "library.json").write_text(json.dumps(library))
+
+
+def test_draws_on_the_gpu_that_it_was_given(folder) -> None:
+  pytest.importorskip("raywarp")
+  env = _make_env(folder, 2, foreground=None, ball=True)
+  env.reset()
+  camera = env.scene["camera"]
+  before = camera.data.rgb.clone()
+  camera.reset()
+  with wp.ScopedDevice("cpu"):  # as on the second of several GPUs
+    again = camera.data.rgb.clone()
+
+  assert torch.equal(before, again)
+
+
+def test_materials_are_listed_by_use(folder, tmp_path) -> None:
+  _make_library(tmp_path)
   camera = PhotorealCameraCfg(
     name="camera", mount=MOUNT, packs=(str(folder),), textures=str(tmp_path)
   )
