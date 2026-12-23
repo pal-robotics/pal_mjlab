@@ -31,6 +31,10 @@ class ImagePPO(PPO):
       of each begin. How far off the network places them is logged in cm.
     where_in_view: for some of these names, the column of `obs["in_view"]` that says whether
       the point can be seen. The error is then also logged for these moments alone.
+    seeing_passes: how often each update goes over the rollout once more after PPO, for the
+      `where` output alone.
+    seeing_rate: learning rate of these passes.
+    keep_commands_coef: weight of the KL that keeps the commands there as PPO left them.
   """
 
   actor: ImageModel
@@ -44,9 +48,15 @@ class ImagePPO(PPO):
     where_loss_coef: float = 1.0,
     where_points: dict[str, int] | None = None,
     where_in_view: dict[str, int] | None = None,
+    seeing_passes: int = 0,
+    seeing_rate: float = 1e-3,
+    keep_commands_coef: float = 1.0,
     **settings,
   ) -> None:
     super().__init__(actor, critic, storage, **settings)
+    self.seeing_passes = seeing_passes
+    self.keep_commands_coef = keep_commands_coef
+    self.seeing_optimizer = torch.optim.Adam(self.actor.parameters(), seeing_rate)
     # The update of rsl_rl has one place for another loss on the same batch. It is meant
     # for mirror symmetry, which recurrent policies cannot use.
     self.symmetry = _WhereLoss(
@@ -74,14 +84,71 @@ class ImagePPO(PPO):
     self.actor.images = self.storage.images
     losses = super().update()
     losses["where"] = losses.pop("symmetry")
+    losses |= self.symmetry.errors_in_cm()
+    if self.seeing_passes:
+      losses["seeing_kl"] = self._learn_to_see()
+    self.storage.carry_over()
     # The next rollout begins with images that were read before this update. Learning will
     # read them with the new weights, so the robots have to as well.
     self.actor.read_again(self.storage.num_envs)
-    return losses | self.symmetry.errors_in_cm()
+    return losses
+
+  def _learn_to_see(self) -> float:
+    """Learn from the `where` loss alone. Returns how far that moved the commands, as a KL.
+
+    PPO has to go slowly, at a rate that hardly teaches to see, because the commands must not
+    move far from those that the rollout was made with. After PPO they may: the next rollout
+    is made by the network as it is then. So that what PPO has learned is not lost, the
+    commands are held where it left them. After "Phasic Policy Gradient", Cobbe et al., 2021.
+    """
+    batches = self.storage.recurrent_mini_batch_generator
+    with torch.no_grad():
+      left = [self._commands(batch) for batch in batches(self.num_mini_batches, 1)]
+    self.storage.distribution_params = tuple(
+      torch.cat(parts, 1) for parts in zip(*left, strict=True)
+    )
+    moved = []
+    for batch in batches(self.num_mini_batches, self.seeing_passes):
+      now = self._commands(batch)
+      kl = self.actor.get_kl_divergence(batch.old_distribution_params, now).mean()
+      loss = _where_loss(self.actor, batch) + self.keep_commands_coef * kl
+      self.seeing_optimizer.zero_grad()
+      loss.backward()
+      torch.nn.utils.clip_grad_norm_(self.actor.parameters(), self.max_grad_norm)
+      self.seeing_optimizer.step()
+      moved.append(kl.detach())
+    return torch.stack(moved[-self.num_mini_batches :]).mean().item()
+
+  def _commands(self, batch: RolloutStorage.Batch) -> tuple[torch.Tensor, ...]:
+    """What the actor would do in this batch, as the parameters of its distribution."""
+    memory = batch.hidden_states[0]
+    self.actor(batch.observations, batch.masks, memory, stochastic_output=True)
+    return self.actor.output_distribution_params
+
+  def save(self) -> dict:
+    return super().save() | {
+      "seeing_optimizer_state_dict": self.seeing_optimizer.state_dict()
+    }
+
+  def load(self, loaded_dict: dict, load_cfg: dict | None, strict: bool) -> bool:
+    seeing = loaded_dict.get("seeing_optimizer_state_dict")
+    if seeing is not None and (load_cfg is None or load_cfg.get("optimizer")):
+      self.seeing_optimizer.load_state_dict(seeing)
+    return super().load(loaded_dict, load_cfg, strict)
+
+
+def _wrong(actor: ImageModel, batch: RolloutStorage.Batch) -> torch.Tensor:
+  """How far the network's last `where` is from the truth, step by step."""
+  return actor.where - unpad_trajectories(batch.observations["where"], batch.masks)
+
+
+def _where_loss(actor: ImageModel, batch: RolloutStorage.Batch) -> torch.Tensor:
+  wrong = _wrong(actor, batch) / actor.where_spread
+  return F.smooth_l1_loss(wrong, torch.zeros_like(wrong), beta=0.1)
 
 
 class _WhereLoss:
-  """How far the network's `where` is from the truth, in the place of rsl_rl's `Symmetry`."""
+  """The loss of the `where` output, in the place of rsl_rl's `Symmetry`."""
 
   use_mirror_loss = True
 
@@ -106,12 +173,10 @@ class _WhereLoss:
   def compute_loss(
     self, actor: ImageModel, batch: RolloutStorage.Batch, size: int
   ) -> torch.Tensor:
-    wrong = actor.where - unpad_trajectories(batch.observations["where"], batch.masks)
     if self.batches < self.measured:
-      self._measure(100 * wrong.detach(), batch)
+      self._measure(100 * _wrong(actor, batch).detach(), batch)
     self.batches += 1
-    wrong = wrong / actor.where_spread
-    return F.smooth_l1_loss(wrong, torch.zeros_like(wrong), beta=0.1)
+    return _where_loss(actor, batch)
 
   def _measure(self, wrong: torch.Tensor, batch: RolloutStorage.Batch) -> None:
     for name, first in self.points.items():
@@ -162,6 +227,10 @@ class ImagePpoCfg(RslRlPpoAlgorithmCfg):
   where_loss_coef: float = 1.0
   where_points: dict[str, int] = field(default_factory=dict)
   """Points in `where` to log, by name, and the column where the x, y, z of each begin."""
+  seeing_passes: int = 0
+  """Passes for the `where` output alone, after PPO's. See `ImagePPO`."""
+  seeing_rate: float = 1e-3
+  keep_commands_coef: float = 1.0
   where_in_view: dict[str, int] = field(default_factory=dict)
   """For names in `where_points`, the column of the group `in_view`. See `ImagePPO`."""
   class_name: str = f"{ImagePPO.__module__}:{ImagePPO.__name__}"

@@ -11,7 +11,7 @@ class ImageRolloutStorage(RolloutStorage):
   """Steps hold the number of the image in use, and `images` holds the images.
 
   The image that a robot has in use when a rollout ends is in use when the next one
-  begins. `clear` therefore keeps it, as the image with the robot's own number.
+  begins. `carry_over` keeps it, as the image with the robot's own number.
 
   Args:
     steps_per_image: how long an image is in use. Only for the room to begin with, which
@@ -60,10 +60,8 @@ class ImageRolloutStorage(RolloutStorage):
     self.in_use[new, 0] = torch.arange(first, self.num_images, device=self.device)
     return self._with_numbers(obs)
 
-  def clear(self) -> None:
-    super().clear()
-    if self.num_images == 0:
-      return
+  def carry_over(self) -> None:
+    """Drop all images but those in use, once nothing more is learned from the rollout."""
     for kept in self.images:
       kept[: self.num_envs] = kept[self.in_use.squeeze(-1)]
     self.in_use[:, 0] = torch.arange(self.num_envs, device=self.device)
@@ -77,7 +75,7 @@ class ImageRolloutStorage(RolloutStorage):
     if self.num_images <= room:
       return
     more = max(self.num_images - room, self.num_envs)
-    # Rollouts run in inference mode, whose tensors could not be written to in `clear`.
+    # Rollouts run in inference mode, whose tensors `carry_over` could not write to.
     with torch.inference_mode(False):
       self.images = Images(
         *(

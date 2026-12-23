@@ -59,7 +59,7 @@ class PointAtTheMark(VecEnv):
         "where": torch.cat([self.place, height], 1),
         "patches": self.patches,
         "fresh": self.fresh[:, None].clone(),
-        "in_view": self.place[:, :1] > 0,
+        "in_view": self.place.norm(dim=1, keepdim=True) > 0.9,
       },
       batch_size=[self.num_envs],
       device=DEVICE,
@@ -131,6 +131,7 @@ def test_every_image_is_kept_once() -> None:
 
   assert storage.num_images == drawn
   storage.clear()
+  storage.carry_over()
   assert storage.num_images == env.num_envs, "the images in use go on"
   drawn = sum(int(obs["fresh"].sum()) for obs in _fill(env, storage))
   assert storage.num_images == env.num_envs + drawn
@@ -153,6 +154,7 @@ def test_the_pool_gives_back_what_was_seen(steps_per_image: int) -> None:
       assert torch.equal(storage.images.own[number], own)
       assert torch.equal(storage.observations["own"][step], obs["own"])
     storage.clear()
+    storage.carry_over()
 
 
 def test_room_for_the_usual_number_of_images() -> None:
@@ -313,6 +315,66 @@ def test_the_named_places_are_logged() -> None:
   assert losses["where"] > 0
 
 
+def _rollout(env: VecEnv, alg: ImagePPO) -> None:
+  obs = env.get_observations()
+  with torch.inference_mode():
+    for _ in range(alg.storage.num_transitions_per_env):
+      obs, rewards, dones, extras = env.step(alg.act(obs))
+      alg.process_env_step(obs, rewards, dones, extras)
+    alg.compute_returns(obs)
+
+
+def _commands(alg: ImagePPO) -> torch.Tensor:
+  """The mean commands for what the storage holds."""
+  batch = next(alg.storage.recurrent_mini_batch_generator(1, 1))
+  with torch.no_grad():
+    return alg.actor(batch.observations, batch.masks, batch.hidden_states[0])
+
+
+@pytest.mark.parametrize("keep_commands", [1.0, 0.0])
+def test_a_pass_for_seeing_leaves_the_commands_alone(
+  monkeypatch, keep_commands
+) -> None:
+  # Without the term that keeps them, the same passes move the commands far more.
+  env = PointAtTheMark()
+  alg = _runner(env, seeing_passes=4, keep_commands_coef=keep_commands).alg
+  _rollout(env, alg)
+  learn_to_see, seen = alg._learn_to_see, {}
+
+  def watched():
+    seen["before"], weights = _commands(alg), copy.deepcopy(alg.actor.state_dict())
+    critic = copy.deepcopy(alg.critic.state_dict())
+    result = learn_to_see()
+    seen["after"] = _commands(alg)
+    after = alg.actor.state_dict()
+    seen["changed"] = {n for n in weights if not torch.equal(weights[n], after[n])}
+    for name, value in alg.critic.state_dict().items():
+      assert torch.equal(critic[name], value)
+    return result
+
+  monkeypatch.setattr(alg, "_learn_to_see", watched)
+  losses = alg.update()
+
+  moved = (seen["after"] - seen["before"]).square().mean().sqrt().item()
+  assert moved < 0.05 if keep_commands else moved > 0.05
+  assert any(name.startswith("reader") for name in seen["changed"])
+  assert losses["seeing_kl"] < 0.02 if keep_commands else losses["seeing_kl"] > 0
+
+
+def test_a_pass_for_seeing_teaches_to_see() -> None:
+  # However slowly PPO has to go.
+  errors = []
+  for passes in (0, 2):
+    env = PointAtTheMark()
+    runner = _runner(env, seeing_passes=passes, learning_rate=3e-5, schedule="fixed")
+    runner.learn(8)
+    alg = runner.alg
+    _rollout(env, alg)
+    errors.append(alg.update()["mark_cm"])
+
+  assert errors[1] < 0.5 * errors[0]
+
+
 def test_the_logged_error_is_of_rollouts_not_yet_learned_from() -> None:
   # Five passes over the same few robots teach their places by heart.
   env = PointAtTheMark()
@@ -342,17 +404,17 @@ def test_the_logged_error_is_of_rollouts_not_yet_learned_from() -> None:
   assert len(errors) == 20
   assert losses["mark_cm"] == pytest.approx(sum(errors[:4]) / 4, rel=1e-3)
   assert losses["mark_in_view_cm"] == pytest.approx(sum(in_view[:4]) / 4, rel=1e-3)
-  assert abs(losses["mark_in_view_cm"] - losses["mark_cm"]) > 0.1
+  assert losses["mark_in_view_cm"] > losses["mark_cm"] + 1, "those are far out"
   assert sum(errors[-4:]) < 0.9 * sum(errors[:4])
 
 
 def test_going_on_after_a_stop(tmp_path, monkeypatch) -> None:
   # What the exported file says about the robot needs a real environment.
   monkeypatch.setattr(ImageRunner, "get_export_metadata", lambda *_: {})
-  before = _runner(PointAtTheMark(), str(tmp_path))
+  before = _runner(PointAtTheMark(), str(tmp_path), seeing_passes=1)
   before.learn(3)
   before.save(str(tmp_path / "model.pt"))
-  after = _runner(PointAtTheMark(seed=1))
+  after = _runner(PointAtTheMark(seed=1), seeing_passes=1)
   after.load(str(tmp_path / "model.pt"))
 
   old, new = before.alg.save(), after.alg.save()
@@ -364,9 +426,11 @@ def test_going_on_after_a_stop(tmp_path, monkeypatch) -> None:
     old["optimizer_state_dict"]["param_groups"]
     == (new["optimizer_state_dict"]["param_groups"])
   )
-  for number, state in old["optimizer_state_dict"]["state"].items():
-    for name, value in state.items():
-      assert torch.equal(new["optimizer_state_dict"]["state"][number][name], value)
+  for optimizer in ("optimizer_state_dict", "seeing_optimizer_state_dict"):
+    assert old[optimizer]["state"]
+    for number, state in old[optimizer]["state"].items():
+      for name, value in state.items():
+        assert torch.equal(new[optimizer]["state"][number][name], value)
   assert after.alg.learning_rate == before.alg.learning_rate
   assert after.current_learning_iteration == before.current_learning_iteration
   assert after.env.common_step_counter == before.env.common_step_counter
