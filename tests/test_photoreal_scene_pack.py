@@ -9,6 +9,8 @@ import warp as wp
 
 pytest.importorskip("mujoco_warp", minversion="4.2")
 
+from pal_mjlab.photoreal.bake_scene import BakeSceneCfg, bake_scene
+from pal_mjlab.photoreal.report import random_views
 from pal_mjlab.photoreal.scene_pack import (
   HEADINGS,
   PROBE_OFFSETS,
@@ -17,7 +19,7 @@ from pal_mjlab.photoreal.scene_pack import (
   find_spots,
   make_pack,
 )
-from pal_mjlab.photoreal.splats import Splats
+from pal_mjlab.photoreal.splats import Splats, save_splats
 from photoreal_rooms import ROOM_HALF, join, keep, make_room, reflections
 
 needs_gpu = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
@@ -158,6 +160,52 @@ def test_pack_survives_the_disk(tmp_path: Path) -> None:
   camera = np.c_[pack.spot_xy, np.full(2, pack.floor_z + pack.camera_height)]
   expected = (camera[:, None] + np.array(PROBE_OFFSETS)).reshape(-1, 3)
   assert np.allclose(pack.probes.position, expected, atol=1e-5)
+
+
+@needs_gpu
+def test_a_pack_remembers_its_height(tmp_path: Path) -> None:
+  save_splats(tmp_path / "scan.ply", make_room())
+  about = {"name": "room", "source": "made up", "licence": "CC0", "spots": 2}
+  low = BakeSceneCfg(
+    tmp_path / "scan.ply",
+    tmp_path / "low",
+    camera_height=1.26,
+    height_spread=0.17,
+    **about,
+  )
+  bake_scene(low)
+  pack = ScenePack.load(tmp_path / "low")
+  above = pack.probes.position[:, 2].reshape(-1, 4) - pack.floor_z
+
+  assert pack.camera_height == 1.26
+  assert np.allclose(above, [1.43, 1.43, 1.09, 1.09], atol=1e-5)
+
+
+@needs_gpu
+def test_the_default_is_unchanged() -> None:
+  pack = make_pack(make_room(), "room", "made up", "CC0", spots=2)
+  camera = np.c_[pack.spot_xy, np.full(2, pack.floor_z + 1.385)]
+  around = [[0.15, 0.15, 0.075], [-0.15, -0.15, 0.075]]
+  around += [[0.15, -0.15, -0.075], [-0.15, 0.15, -0.075]]
+  expected = (camera[:, None] + np.array(around)).reshape(-1, 3).astype(np.float32)
+
+  assert np.array_equal(pack.probes.position, expected)
+
+
+@needs_gpu
+def test_a_report_looks_from_all_the_heights() -> None:
+  pack = make_pack(make_room(), "room", "made up", "CC0", spots=1)
+  spots = np.zeros(500, int)
+
+  def above_floor(heights: tuple[float, float] | None) -> np.ndarray:
+    position, _ = random_views(pack, spots, np.random.default_rng(0), heights)
+    return position[:, 2] - pack.floor_z
+
+  low, usual = above_floor((1.09, 1.43)), above_floor(None)
+  assert low.min() == pytest.approx(1.09, abs=0.01)
+  assert low.max() == pytest.approx(1.43, abs=0.01)
+  assert usual.min() == pytest.approx(1.385 - 0.15, abs=0.01)
+  assert usual.max() == pytest.approx(1.385 + 0.15, abs=0.01)
 
 
 @needs_gpu

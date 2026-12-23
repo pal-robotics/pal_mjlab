@@ -14,11 +14,15 @@ from pal_mjlab.photoreal.splats import Splats, lies_flat
 FORMAT_VERSION = 2
 HEADINGS = 24
 """One every 15 degrees, the first along +x, counter-clockwise."""
+CAMERA_HEIGHT = 1.385
+"""Of the torso D435i in the robot's default pose, metres above the floor."""
+HEIGHT_SPREAD = 0.075
+"""How far the panoramas are above and below that, metres."""
 PROBE_OFFSETS = (
-  (0.15, 0.15, 0.075),
-  (-0.15, -0.15, 0.075),
-  (0.15, -0.15, -0.075),
-  (-0.15, 0.15, -0.075),
+  (0.15, 0.15, HEIGHT_SPREAD),
+  (-0.15, -0.15, HEIGHT_SPREAD),
+  (0.15, -0.15, -HEIGHT_SPREAD),
+  (-0.15, 0.15, -HEIGHT_SPREAD),
 )
 
 _CELL = 0.05
@@ -104,12 +108,13 @@ def make_pack(
   name: str,
   source: str,
   licence: str,
-  camera_height: float = 1.385,
+  camera_height: float = CAMERA_HEIGHT,
   spots: int = 8,
+  height_spread: float = HEIGHT_SPREAD,
 ) -> ScenePack:
   """Bake the panoramas of up to `spots` places in a scan.
 
-  The default camera height is the torso D435i's in the robot's default pose.
+  For a camera that also goes far up or down, spread the panoramas over its heights.
   """
   floor_z = find_floor(splats)
   xy, clear = find_spots(splats, floor_z, camera_height, spots)
@@ -118,7 +123,8 @@ def make_pack(
       f"{name}: no place to stand with a metre free and no holes in view"
     )
   cameras = np.c_[xy, np.full(len(xy), floor_z + camera_height)]
-  positions = (cameras[:, None] + np.array(PROBE_OFFSETS)).reshape(-1, 3)
+  offsets = np.array(PROBE_OFFSETS) * [1, 1, height_spread / HEIGHT_SPREAD]
+  positions = (cameras[:, None] + offsets).reshape(-1, 3)
   return ScenePack(
     name=name,
     source=source,

@@ -27,6 +27,9 @@ class ReportCfg:
   pack: tyro.conf.Positional[Path]
   out: Path
   """The contact sheet: splats, baked, and their difference times 3."""
+  heights: tuple[float, float] | None = None
+  """Lowest and highest camera, metres above the floor. By default 15 cm to either side
+  of the pack's own."""
   device: str = "cuda:0"
 
 
@@ -37,21 +40,24 @@ class _NoForeground:
 
 
 def random_views(
-  pack: ScenePack, spots: np.ndarray, rng: np.random.Generator
+  pack: ScenePack,
+  spots: np.ndarray,
+  rng: np.random.Generator,
+  heights: tuple[float, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
   """A camera at each of the spots, anywhere in the range that the packs are made for.
 
-  That is 30 cm to either side and 15 cm up or down, at a clear heading, looking 30 degrees
-  down give or take 11.
+  That is 30 cm to either side and between the two heights over the floor (by default 15 cm
+  up or down), at a clear heading, looking 30 degrees down give or take 11.
 
   Returns:
     Positions (k, 3) and rotations (k, 3, 3), camera to room.
   """
   count = len(spots)
-  position = np.c_[
-    pack.spot_xy[spots], np.full(count, pack.floor_z + pack.camera_height)
-  ]
-  position = position + rng.uniform(-1, 1, (count, 3)) * [0.3, 0.3, 0.15]
+  low, high = heights or (pack.camera_height - 0.15, pack.camera_height + 0.15)
+  middle = np.full(count, pack.floor_z + (low + high) / 2)
+  reach = [0.3, 0.3, (high - low) / 2]
+  position = np.c_[pack.spot_xy[spots], middle] + rng.uniform(-1, 1, (count, 3)) * reach
   headings = [rng.choice(np.flatnonzero(pack.clear_headings[spot])) for spot in spots]
   bearing = np.array(headings) * 2 * np.pi / HEADINGS
   down = np.radians(30 + rng.uniform(-11, 11, count))
@@ -71,7 +77,7 @@ def report(cfg: ReportCfg) -> None:
   mount, device = TORSO_D435I, cfg.device
   pack, pool = ScenePack.load(cfg.pack), RoomPool([cfg.pack], device=device)
   spots = np.repeat(np.arange(pool.num_spots), _VIEWS)
-  position, rotation = random_views(pack, spots, np.random.default_rng(0))
+  position, rotation = random_views(pack, spots, np.random.default_rng(0), cfg.heights)
   size = (mount.width, mount.height)
   splats = load_splats(cfg.scan)
   reference, _ = draw_splats(splats, position, rotation, mount.fovy, *size)
