@@ -36,8 +36,8 @@ In `pal_mjlab/tasks/manipulation/mdp/`:
    itself, and from the `env.yaml` beside it whether the targets ramp. It takes a name in
    `pal_kangaroo_policies` or a folder, since kirby has no `good_rl_ws`.
 2. **`actions.py`**: `UpperBodyActionCfg(controller="wbc_v2009")`, an mjlab action for playing
-   and training alike. The policy's 17 numbers move the targets of the waist, the arms and the
-   base's height, from -1 to 1 of their greatest speed: 2 rad/s and 0.15 m/s, the fastest in
+   and training alike. The policy's 16 numbers move the targets of the waist's yaw, the arms and
+   the base's height, from -1 to 1 of their greatest speed: 2 rad/s and 0.15 m/s, the fastest in
    the controller's motions. Zero is to stand still.
 3. **`motions.py`**: `MotionPlayer` plays a motion library through that same action. The viewer
    plays `paradito_lejitos_benchmark` with it.
@@ -45,6 +45,10 @@ In `pal_mjlab/tasks/manipulation/mdp/`:
 The policy moves the targets, instead of placing them, because the controller has to know
 their speed: told only where they are, it follows the arms with 0.063 rad of error while they
 move; told their speed too, with 0.027 rad, as with its own training inputs.
+
+The waist's roll stays still. It is zero in all of the controller's motions, and random actions
+on it made every robot fall within seconds. With random actions on all the rest, none of 64
+fell in 20 s.
 
 It stops with an error if the robot's joints, gains or control step are not the controller's,
 if the head is not an upper-body one, or if the network does not answer as the file does.
@@ -55,6 +59,8 @@ The demo and the viewer then use it, and the held pelvis goes.
 
 - It cannot feel where it stands: it drifts about 13 cm in 3 minutes.
 - It fell when it was started in a deep crouch, so episodes start standing.
+- Arms driven at full speed to the ends of their range make it fall: about half of the robots
+  within 20 s.
 
 ## Left for the box task
 
