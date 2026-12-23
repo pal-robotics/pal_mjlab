@@ -48,7 +48,7 @@ def maker(env) -> GraspMaker:
 
 @pytest.fixture(scope="module")
 def library(maker) -> StartStates:
-  states, share = make_grasps(maker, COUNT)
+  states, share = make_grasps(maker, COUNT, scenes=1)
   assert 0.1 < share <= 1
   return states
 
@@ -89,6 +89,15 @@ def test_grasps_hold_in_another_robot(env, library, kind) -> None:
   _wait(env, 2.0)
   assert (_in_hand(env) - before).norm(dim=1).max() < 0.01
   assert env.scene["robot"].data.projected_gravity_b[:, 2].max() < -0.97
+
+
+def test_a_grasp_is_put_in_different_scenes(maker) -> None:
+  states, _ = make_grasps(maker, COUNT, scenes=2)
+  held = states.take(states.kind == KINDS.index("in_hand"))
+  grasps, times = held.values["box/pose"].unique(dim=0, return_counts=True)
+  assert 0.4 * len(held) < len(grasps) < 0.7 * len(held)
+  assert times.max() == 2
+  assert len(held.values["crate/pose"].unique(dim=0)) == len(held)
 
 
 def test_both_hands_occur(env, library) -> None:

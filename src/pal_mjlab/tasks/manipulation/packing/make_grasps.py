@@ -62,7 +62,9 @@ class MakeGraspsCfg:
   out: Path
   """The library, for `StartSampler`."""
   count: int = 20_000
-  """Grasps in the hand. Of the other two kinds there are at most as many."""
+  """States with the box in the hand. Of the other two kinds there are at most as many."""
+  scenes: int = 4
+  """In how many random scenes each grasp is put. Shaking takes most of the time."""
   film: Path | None = None
   """An mp4 of 32 random grasps while their arms shake."""
   robots: int = 1024
@@ -97,20 +99,25 @@ def grasping_env(num_envs: int, device: str) -> ManagerBasedRlEnv:
   return ManagerBasedRlEnv(cfg, device)
 
 
-def make_grasps(maker: GraspMaker, count: int) -> tuple[StartStates, float]:
-  """At most `count` states of each kind, and the share of tries that held."""
-  made: list[StartStates] = []
+def make_grasps(
+  maker: GraspMaker, count: int, scenes: int = 4
+) -> tuple[StartStates, float]:
+  """At most `count` states of each kind, each grasp in this many scenes, and the share of
+  tries that held."""
+  made: dict[str, list[StartStates]] = {kind: [] for kind in KINDS[1:4]}
   tries = held = 0
-  while sum(len(states) for states in made[::3]) < count:
+  while sum(map(len, made["in_hand"])) < count:
     grasps, holds = maker.grasp()
     tries, held = tries + len(holds), held + int(holds.sum())
-    around, fits = maker.surround(grasps, over_crate=False)
-    over, fits_over = maker.surround(grasps, over_crate=True)
-    fits, fits_over = fits & holds, fits_over & holds
+    for _ in range(scenes):
+      around, fits = maker.surround(grasps, over_crate=False)
+      over, fits_over = maker.surround(grasps, over_crate=True)
+      made["in_hand"].append(around.take(holds & fits))
+      made["over_crate"].append(over.take(holds & fits_over))
     lying, lies = maker.let_go(over)
-    for states, good in ((around, fits), (over, fits_over), (lying, lies & fits_over)):
-      made.append(states.take(good.nonzero()[:, 0]))
-  kinds = [StartStates.join(made[number::3]) for number in range(3)]
+    made["inside"].append(lying.take(holds & fits_over & lies))
+    print(f"{sum(map(len, made['in_hand'])):,} of {count:,}", flush=True)
+  kinds = [StartStates.join(parts) for parts in made.values()]
   few = [states.take(torch.arange(min(count, len(states)))) for states in kinds]
   return StartStates.join(few), held / tries
 
@@ -497,7 +504,7 @@ def main(cfg: MakeGraspsCfg) -> None:
   env = grasping_env(cfg.robots, cfg.device)
   env.reset(seed=cfg.seed)
   maker = GraspMaker(env)
-  library, share = make_grasps(maker, cfg.count)
+  library, share = make_grasps(maker, cfg.count, cfg.scenes)
   library.save(cfg.out)
   counts = torch.bincount(library.kind, minlength=4)[1:4].tolist()
   kinds = ", ".join(f"{n:,} {k}" for n, k in zip(counts, KINDS[1:4], strict=True))
