@@ -13,10 +13,11 @@ from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.scene import SceneCfg
-from mjlab.sim import MujocoCfg, SimulationCfg
+from mjlab.sim import SimulationCfg
 from mjlab.terrains import TerrainEntityCfg
 from mjlab.utils.lab_api.math import matrix_from_quat, quat_from_euler_xyz
 from pal_mjlab.robots import get_kangaroo_moving_grippers_robot_cfg
+from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import grasping_solver_cfg
 from pal_mjlab.tasks.manipulation.mdp.actions import UpperBodyActionCfg
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 
@@ -47,9 +48,7 @@ def standing_env_cfg(controller: str = "wbc_v2009") -> ManagerBasedRlEnvCfg:
     },
     events={"pose": EventTermCfg(func=reset_scene_to_default, mode="reset")},
     terminations={"time_out": TerminationTermCfg(func=time_out, time_out=True)},
-    sim=SimulationCfg(
-      nconmax=120, njmax=600, mujoco=MujocoCfg(timestep=0.005, iterations=10)
-    ),
+    sim=SimulationCfg(nconmax=120, njmax=600, mujoco=grasping_solver_cfg()),
     decimation=4,
     episode_length_s=60.0,
   )

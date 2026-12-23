@@ -14,6 +14,7 @@ import mujoco_warp as mjwarp
 import torch
 from mjlab.actuator import ActuatorCmd, IdealPdActuator, IdealPdActuatorCfg
 from mjlab.entity import Entity
+from mjlab.sim import MujocoCfg
 from pal_mjlab import PAL_MJLAB_SRC_PATH
 
 KANGAROO_FULL_XML = (
@@ -27,6 +28,15 @@ GRIPPER_FINGER_RATIOS = {
   "gripper_.*_(inner|outer)_finger_.*_joint": -8.28,
   "gripper_.*_fingertip_.*_joint": 8.28,
 }
+
+
+def grasping_solver_cfg() -> MujocoCfg:
+  """MuJoCo's settings for scenes where the gripper holds something, at 5 ms steps.
+
+  The friction cone and impratio are kangaroo_description's. With MuJoCo's own, what is
+  held slides out by 1 to 2 mm every second. They need more than 10 iterations.
+  """
+  return MujocoCfg(timestep=0.005, iterations=20, cone="elliptic", impratio=100)
 
 
 def attach_gripper(spec: mujoco.MjSpec, side: str) -> None:

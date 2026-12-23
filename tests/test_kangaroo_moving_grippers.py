@@ -8,7 +8,7 @@ import torch
 from conftest import get_test_device
 from mjlab.entity import Entity, EntityCfg
 from mjlab.scene import Scene, SceneCfg
-from mjlab.sim import MujocoCfg, SimulationCfg
+from mjlab.sim import SimulationCfg
 from mjlab.sim.sim import Simulation
 from pal_mjlab.robots import (
   get_kangaroo_grippers_robot_cfg,
@@ -20,6 +20,7 @@ from pal_mjlab.robots.pal_kangaroo.kangaroo_constants import (
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import (
   GRIPPER_STROKE,
   KANGAROO_FULL_XML,
+  grasping_solver_cfg,
 )
 
 HALF_CUBE = 0.02
@@ -46,12 +47,8 @@ def world() -> tuple[Scene, Simulation]:
   entities = {"robot": robot, "cube": EntityCfg(spec_fn=_cube_spec)}
   device = get_test_device()
   scene = Scene(SceneCfg(num_envs=2, entities=entities), device)
-  solver = MujocoCfg(
-    timestep=0.005, iterations=10, ls_iterations=20, cone="elliptic", impratio=100
-  )
-  sim = Simulation(
-    2, SimulationCfg(nconmax=100, njmax=600, mujoco=solver), scene.compile(), device
-  )
+  sim_cfg = SimulationCfg(nconmax=100, njmax=600, mujoco=grasping_solver_cfg())
+  sim = Simulation(2, sim_cfg, scene.compile(), device)
   scene.initialize(sim.mj_model, sim.model, sim.data)
   return scene, sim
 
@@ -146,8 +143,8 @@ def test_closes_on_a_cube_holds_it_and_lets_it_go(world) -> None:
   held = in_hand()
   opening = robot.data.joint_pos[:, screw]
   assert (opening > 0.02).all() and (opening < GRIPPER_STROKE - 0.01).all()
-  step(400)
-  assert ((in_hand() - held).norm(dim=-1) < 1e-3).all()
+  step(1000)
+  assert ((in_hand() - held).norm(dim=-1) < 5e-4).all()
 
   target[:, screw] = GRIPPER_STROKE
   step(200)
