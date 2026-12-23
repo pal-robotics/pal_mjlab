@@ -1,10 +1,12 @@
 """The benchmark counts its own memory, whatever else runs on the card, and every part."""
 
+import json
 import subprocess
 import sys
 from dataclasses import replace
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 import warp as wp
@@ -25,6 +27,7 @@ from pal_mjlab.tasks.manipulation.mdp.controller import (
   find_controller,
 )
 from photoreal_rooms import make_room
+from PIL import Image
 from test_photoreal_encoder import WEIGHTS
 
 pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
@@ -86,13 +89,30 @@ def test_encoding_counts(cfg: BenchCfg) -> None:
 @pytest.mark.skipif(
   not STORED_CONTROLLERS.is_dir(), reason="needs pal_kangaroo_policies"
 )
-def test_physics_counts(cfg: BenchCfg) -> None:
-  # By its folder, as where there is no pal_kangaroo_policies.
+def test_physics_counts(cfg: BenchCfg, tmp_path) -> None:
+  rooms = tmp_path / "rooms.txt"
+  rooms.write_text(cfg.packs[0])
+  library = {
+    "Wood_a": {"for": ["table"], "metres": 0.8},
+    "Cardboard_a": {"for": ["box"], "metres": 0.5},
+  }
+  for name in library:
+    (tmp_path / name).mkdir()
+    grey = np.full((8, 8, 3), 90, np.uint8)
+    Image.fromarray(grey).save(tmp_path / name / "colour.png")
+  (tmp_path / "library.json").write_text(json.dumps(library))
+  # The controller by its folder, as where there is no pal_kangaroo_policies.
   folder = str(find_controller("wbc_v2009"))
+  files = {"rooms": str(rooms), "textures": str(tmp_path), "controller": folder}
 
-  _check(
-    time_packing(replace(cfg, controller=folder)), ("control", "render", "encoder")
-  )
+  result = time_packing(replace(cfg, seconds=1.0, **files))
+
+  assert result["images_per_step"] >= 1  # of 8 robots, at 10 Hz
+  assert result["whole_gpu_mib_with_rollout"] > result["whole_gpu_mib"]
+  spent = result["ms_per_step"]
+  assert min(spent[part] for part in ("physics", "render", "encoder")) > 0
+  whole = 1000 * result["num_envs"] / result["robot_steps_per_s"]
+  assert sum(spent.values()) == pytest.approx(whole, rel=0.05)
 
 
 _NEED_FOR_A_MOMENT = """

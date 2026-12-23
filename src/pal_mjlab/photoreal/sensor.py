@@ -225,6 +225,11 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self._age[env_ids] = torch.inf
     self._drawn[env_ids] = False
 
+  def spread(self, share: torch.Tensor) -> None:
+    """Let this share, (num_envs,) from 0 to 1, of the time to the next image be over, as it
+    comes about by itself once robots have started again at different times."""
+    self._age[:] = share * self.cfg.period
+
   def update(self, dt: float) -> None:
     super().update(dt)
     # Here and not when the image is read, so that reading it twice draws the same one.

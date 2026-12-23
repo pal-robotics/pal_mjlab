@@ -203,6 +203,22 @@ def test_new_image_every_second_step(folder) -> None:
   assert changed_at == [0, 2, 4, 6]
 
 
+def test_robots_can_be_out_of_step(folder) -> None:
+  env = _make_env(folder, 4)
+  env.reset()
+  _drift(env)
+  image = _step(env)
+  # Half of the time to the next image, which is two steps, is over for two of them.
+  env.scene["camera"].spread(torch.tensor([0.0, 0.5, 0.0, 0.5], device=DEVICE))
+
+  drawn = []
+  for _ in range(4):
+    last, image = image, _step(env)
+    drawn.append(_changed(last, image))
+
+  assert drawn == 2 * [[False, True, False, True], [True, False, True, False]]
+
+
 def test_reset_changes_only_that_environment(folder) -> None:
   env = _make_env(folder, 3)
   env.reset()

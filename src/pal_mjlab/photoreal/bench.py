@@ -1,6 +1,7 @@
 """How many images per second, and how much GPU memory they take.
 
-python -m pal_mjlab.photoreal.bench --packs PACK [PACK ...] --encoder FOLDER --physics
+python -m pal_mjlab.photoreal.bench --packs PACK [PACK ...] --encoder FOLDER
+python -m pal_mjlab.photoreal.bench --physics --rooms FILE --textures FOLDER --encoder FOLDER --starts FILE
 """
 
 import json
@@ -11,26 +12,20 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
 import tyro
 import warp as wp
-from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
-from mjlab.envs.mdp import joint_pos_rel
-from mjlab.managers.observation_manager import (
-  ObservationGroupCfg,
-  ObservationTermCfg,
-)
+from mjlab.envs import ManagerBasedRlEnv
 from mjlab.scene import Scene
 from mjlab.sim import SimulationCfg
 from mjlab.sim.sim import Simulation
 
 from pal_mjlab.photoreal.camera_model import CameraModel
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
-from pal_mjlab.photoreal.demo_env import demo_env_cfg
 from pal_mjlab.photoreal.demo_scene import manipulation_scene_cfg, write_default_state
 from pal_mjlab.photoreal.encoder import PatchEncoder
 from pal_mjlab.photoreal.foreground import RaywarpForeground
@@ -39,25 +34,17 @@ from pal_mjlab.photoreal.materials import add_library
 from pal_mjlab.photoreal.motion import PixelMotion
 from pal_mjlab.photoreal.room import EnvRooms, RoomPool, all_of, draw_room
 from pal_mjlab.photoreal.shadows import SceneShadows
-from pal_mjlab.tasks.manipulation.eurobox.events import eurobox_materials
-from pal_mjlab.tasks.manipulation.packing.scene import (
-  CRATE_ENTITIES,
-  PackingRanges,
-  packing_events,
-  packing_scene_cfg,
-  packing_sim_cfg,
-)
+from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_camera_env_cfg
 
 _POSES = 16
-_STEPS = 5
-"""Control steps to an image: 50 and 10 Hz."""
 
 
 @dataclass
 class BenchCfg:
   num_envs: int = 1024
   packs: tuple[str, ...] = ()
-  """Folders of scene packs. Without any, only the foreground is drawn, in made-up light."""
+  """Folders of scene packs. Without any, only the foreground is drawn, in made-up light.
+  With `physics` it is `rooms`."""
   textures: str = ""
   """A folder of textures for the tables."""
   environments: int = 128
@@ -69,7 +56,12 @@ class BenchCfg:
   horizon: int = 16
   """Of how many images per robot the features are kept to learn from: 1.6 s."""
   physics: bool = False
-  """Time the packing scene as in training: robots that move, and start again after 10 s."""
+  """Time the packing task as it is trained, without the learning."""
+  rooms: str = ""
+  """The list of rooms for `physics`, as `packing_camera_env_cfg` takes it."""
+  starts: str = ""
+  """The library of starts for `physics`. Without it every episode lasts 10 s, and there are
+  fewer resets than in training."""
   controller: str = "wbc_v2009"
   """What balances them: its name, or its folder where there is no good_rl_ws."""
   seconds: float = 5.0
@@ -103,6 +95,9 @@ class _Clock:
 
   def __init__(self, device: str) -> None:
     self._device = device
+    self.start()
+
+  def start(self) -> None:
     self.spent: Counter[str] = Counter()
     self.skip()
 
@@ -115,6 +110,18 @@ class _Clock:
     before = self._last
     self.skip()
     self.spent[part] += self._last - before
+
+  def time(self, owner: object, method: str, part: str) -> None:
+    """From now on this method is a part. What it interrupts is physics."""
+    whole = getattr(owner, method)
+
+    def timed(*args, **kwargs):
+      self.lap("physics")
+      result = whole(*args, **kwargs)
+      self.lap(part)
+      return result
+
+    setattr(owner, method, timed)
 
   def result(self, images: int, *parts: str) -> dict:
     """Images per second, of all parts one after the other and of each on its own, None
@@ -271,69 +278,58 @@ def bench(cfg: BenchCfg) -> dict:
   }
 
 
-def packing_env_cfg(cfg: BenchCfg) -> ManagerBasedRlEnvCfg:
-  """The packing scene in the scanned rooms, as it is trained in, without its rewards."""
-  env_cfg = demo_env_cfg(
-    cfg.num_envs,
-    cfg.packs,
-    cfg.textures,
-    table=None,
-    episode_length_s=10.0,
-    controller=cfg.controller,
-  )
-  (camera,) = env_cfg.scene.sensors
-  camera = replace(camera, period=_STEPS / 50, num_spots=cfg.environments)
-  env_cfg.scene = packing_scene_cfg(cfg.num_envs, (camera,))
-  # The camera is read by hand, to time it on its own.
-  own = {"joints": ObservationTermCfg(func=joint_pos_rel)}
-  env_cfg.observations = {"own": ObservationGroupCfg(terms=own)}
-  look = env_cfg.events["look"]
-  materials = {
-    "table/top": "table" if cfg.textures else "",
-    "box/paint": "box" if cfg.textures else "",
-    "robot/photoreal_.*": "",
-  }
-  for crate in CRATE_ENTITIES:
-    materials |= eurobox_materials(crate)
-  look.params["materials"] = materials
-  env_cfg.events = {**packing_events(PackingRanges()), "look": look}
-  env_cfg.sim = packing_sim_cfg()
-  return env_cfg
-
-
 def time_packing(cfg: BenchCfg) -> dict:
-  """Five control steps, an image and its features, over and over."""
-  env = ManagerBasedRlEnv(packing_env_cfg(cfg), cfg.device)
-  encoder = PatchEncoder(Path(cfg.encoder), device=cfg.device) if cfg.encoder else None
-  env.reset()
-  # Episodes end at different times, as they do after a while of training.
-  ages = torch.randint(0, env.max_episode_length, (env.num_envs,), device=env.device)
-  env.episode_length_buf[:] = ages
+  """The packing task as it is trained from images, without the learning.
+
+  Robots start again at any time, so that every step has some images to draw, as after a
+  while of training.
+  """
+  env_cfg = packing_camera_env_cfg(
+    cfg.num_envs,
+    cfg.starts,
+    rooms=cfg.rooms,
+    textures=cfg.textures,
+    backbone=cfg.encoder,
+  )
+  env_cfg.actions["upper_body"].controller = cfg.controller
+  env_cfg.scene.sensors[-1].num_spots = cfg.environments
+  env = ManagerBasedRlEnv(env_cfg, cfg.device)
   camera = env.scene["camera"]
+  encoder = env.observation_manager.get_term_cfg("patches", "patches").func.encoder
+  env.reset()
+  someone = torch.rand(env.num_envs, device=env.device)
+  env.episode_length_buf[:] = (someone * env.max_episode_length).long()
+  camera.spread(torch.rand_like(someone))
+
+  clock = _Clock(cfg.device)
+  clock.time(env, "_reset_idx", "resets")
+  clock.time(camera, "_compute_data", "render")
+  clock.time(encoder, "forward", "encoder")
   size = (env.num_envs, env.action_manager.total_action_dim)
 
-  def frames(seconds: float) -> tuple[int, _Clock]:
-    count, clock = 0, _Clock(cfg.device)
+  def steps(seconds: float) -> tuple[int, int]:
+    """How many steps, and how many images."""
+    clock.start()
+    count, images = 0, torch.zeros((), dtype=torch.long, device=env.device)
     end = time.perf_counter() + seconds
     while time.perf_counter() < end:
-      for _ in range(_STEPS):
-        env.step(0.3 * torch.randn(size, device=env.device))
-      clock.lap("control")
-      rgb = camera.data.rgb
-      clock.lap("render")
-      if encoder is not None:
-        encoder(rgb)
-        clock.lap("encoder")
+      observations, *_ = env.step(0.3 * torch.randn(size, device=env.device))
+      images += observations["fresh"].sum()
+      clock.lap("physics")
       count += 1
-    return count * env.num_envs, clock
+    return count, int(images)
 
-  frames(2.0)
-  drawn, clock = frames(cfg.seconds)
+  steps(3.0)
+  count, images = steps(cfg.seconds)
+  parts = ("physics", "resets", "render", "encoder")
   result = {
     "num_envs": env.num_envs,
     "places": camera.pool.num_spots,
-    **clock.result(drawn, "control", "render", "encoder"),
-    **whole_memory(cfg, encoder, lambda: frames(1.0)),
+    "robot_steps_per_s": round(count * env.num_envs / clock.spent.total()),
+    "ms_per_step": {p: round(1000 * clock.spent[p] / count, 1) for p in parts},
+    "images_per_step": round(images / count, 1),
+    **clock.result(images, *parts),
+    **whole_memory(cfg, encoder, lambda: steps(1.0)),
   }
   env.close()
   return result
