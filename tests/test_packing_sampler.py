@@ -44,8 +44,39 @@ def test_prefers_two_in_three() -> None:
   success = _success(0.0, real=0.0, in_hand=0.3, over_crate=2 / 3, inside=1.0)
   shares = dict(zip(KINDS, shares_of_kinds(success, ALL).tolist(), strict=True))
   assert shares["over_crate"] == max(shares.values())
-  assert shares["over_crate"] > 5 * shares["in_hand"] > 0
-  assert shares["over_crate"] > 5 * shares["inside"] > 0
+  # What still fails often is worth more than what is as good as mastered.
+  assert shares["over_crate"] > 2 * shares["in_hand"] > 10 * shares["inside"] > 0
+
+
+def test_own_moments_get_at_most_a_quarter_of_the_rest() -> None:
+  own = torch.tensor([kind.startswith("own") for kind in KINDS])
+  shares = shares_of_kinds(_success(0.0, own_held=2 / 3, own_over=2 / 3), ALL)
+  assert shares[own].sum().item() == pytest.approx(0.25 * 0.8)
+  assert shares[KINDS.index("own_held")] == shares[KINDS.index("own_over")]
+  # They need not get that much.
+  shares = shares_of_kinds(
+    _success(2 / 3, own_loose=0.0, own_held=0.0, own_over=0.0), ALL
+  )
+  assert shares[own].sum() < 0.05
+
+
+def test_own_moments_do_without_a_library() -> None:
+  stored = torch.tensor([kind == "real" or kind.startswith("own") for kind in KINDS])
+  shares = shares_of_kinds(_success(0.0), stored)
+  assert shares[0].item() == pytest.approx(0.2)
+  assert shares.sum().item() == pytest.approx(1.0)
+
+
+def test_the_front_gets_most_episodes() -> None:
+  """As the second review worked it out, for the training of 2026-12-23, 23:20. Before,
+  the moments over the crate got 42 % of the episodes, and the first three kinds 13 %."""
+  success = {
+    **{"far_from_box": 0.01, "near_box": 0.01, "at_box": 0.4, "in_hand": 0.95},
+    **{"over_crate": 0.99, "inside": 1.0, "own_held": 0.35, "own_over": 0.7},
+  }
+  shares = shares_of_kinds(_success(0.0, **success), ALL).tolist()
+  wanted = [0.2, 0.04, 0.04, 0.468, 0.019, 0.017, 0.016, 0.006, 0.063, 0.13]
+  assert shares == pytest.approx(wanted, abs=0.001)
 
 
 def test_works_before_there_are_own_moments() -> None:
