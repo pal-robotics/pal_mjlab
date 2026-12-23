@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
 from mjlab.managers.termination_manager import TerminationTermCfg
-from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse
+from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse, yaw_quat
 
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
 from pal_mjlab.tasks.manipulation.eurobox.shape import FLOOR, INNER_LENGTH, INNER_WIDTH
@@ -26,6 +27,8 @@ IN_VIEW_WEIGHT = 0.1
 HANDS = ("gripper_left_grasping_link", "gripper_right_grasping_link")
 _CLEAR = 0.08
 """Metres over the rim, where a box can pass."""
+_STANDS = math.cos(math.radians(20))
+_LIES = math.cos(math.radians(60))
 
 
 def _in_crate(env: ManagerBasedRlEnv) -> torch.Tensor:
@@ -33,6 +36,19 @@ def _in_crate(env: ManagerBasedRlEnv) -> torch.Tensor:
   crate = crate_pose(env)
   way = env.scene["box"].data.root_link_pos_w - crate[:, :3]
   return quat_apply_inverse(crate[:, 3:], way)
+
+
+def _over_table(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """The same as if the crate stood upright where it is, so that tipping it brings no box
+  nearer."""
+  crate = crate_pose(env)
+  way = env.scene["box"].data.root_link_pos_w - crate[:, :3]
+  return quat_apply_inverse(yaw_quat(crate[:, 3:]), way)
+
+
+def _uprightness(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Cosine of the angle between the crate's axis and the vertical."""
+  return matrix_from_quat(crate_pose(env)[:, 3:])[:, 2, 2]
 
 
 def _beside_opening(place: torch.Tensor) -> torch.Tensor:
@@ -57,23 +73,26 @@ def lifted(env: ManagerBasedRlEnv) -> torch.Tensor:
 
 def over_crate(env: ManagerBasedRlEnv) -> torch.Tensor:
   """The box's centre is over the opening and over the rim."""
-  place = _in_crate(env)
+  place = _over_table(env)
   return (_beside_opening(place) == 0) & (place[:, 2] > crate_height(env))
 
 
 def inside(env: ManagerBasedRlEnv) -> torch.Tensor:
-  """Between the walls, over the floor, and a quarter of its height under the rim."""
+  """Between the walls, over the floor, and a quarter of its height under the rim of a
+  crate that stands. Else one that is turned over on the box would count."""
   place, up = _in_crate(env), matrix_from_quat(crate_pose(env)[:, 3:])[:, :, 2]
   under_rim = place[:, 2] <= crate_height(env) - _half_height(env, up) / 2
-  return (_beside_opening(place) == 0) & (place[:, 2] > FLOOR) & under_rim
+  between = (_beside_opening(place) == 0) & (place[:, 2] > FLOOR) & under_rim
+  return between & (_uprightness(env) > _STANDS)
 
 
 def way_in(env: ManagerBasedRlEnv) -> torch.Tensor:
   """Metres left on the shortest way over the rim: up, across and down to it."""
-  place, rim = _in_crate(env), crate_height(env)
+  place, rim = _over_table(env), crate_height(env)
   up, beside, clear = place[:, 2], _beside_opening(place), rim + _CLEAR
   around = (clear - up).clamp(min=0) + beside + torch.maximum(up, clear) - rim
-  return torch.where(beside > 0, around, (up - rim).clamp(min=0))
+  over = (beside == 0) & (up > 0)  # and not under a crate that is tipped
+  return torch.where(over, (up - rim).clamp(min=0), around)
 
 
 def hand_distance(env: ManagerBasedRlEnv) -> torch.Tensor:
@@ -155,6 +174,13 @@ def box_lost(env: ManagerBasedRlEnv) -> torch.Tensor:
   """More than 10 cm under the table's top."""
   height = (env.scene["box"].data.root_link_pos_w - env.scene.env_origins)[:, 2]
   return height < env.extras["packing"]["table_height"] - 0.1
+
+
+def crate_lost(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Tipped by more than 60 degrees, or more than 10 cm under the table's top."""
+  height = (crate_pose(env)[:, :3] - env.scene.env_origins)[:, 2]
+  too_low = height < env.extras["packing"]["table_height"] - 0.1
+  return (_uprightness(env) < _LIES) | too_low
 
 
 class packed:

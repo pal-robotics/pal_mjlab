@@ -38,13 +38,14 @@ ENDINGS = (
   "let go, not for a second",
   "fell",
   "box lost",
+  "crate lost",
   "broken",
   "packed",
 )
 """How far a failed episode got, in the order of `STAGES`, or what ended it."""
 _FELL = ENDINGS.index("fell")
-_ENDED_BY = ("fallen", "box_lost", "broken", "packed")
-"""The terminations of the last four of them."""
+_ENDED_BY = ("fallen", "box_lost", "crate_lost", "broken", "packed")
+"""The terminations of the last five of them."""
 
 Policy = Callable[[TensorDict], torch.Tensor]
 

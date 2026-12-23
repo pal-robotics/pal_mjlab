@@ -41,6 +41,7 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   IN_VIEW_WEIGHT,
   STAGES,
   box_lost,
+  crate_lost,
   fallen,
   hard_contact,
   in_view,
@@ -93,6 +94,7 @@ class Starts(StartSampler):
 
   def keep(self, env: ManagerBasedRlEnv) -> None:
     if self._stored:
+      self._moment[crate_lost(env)] = -1  # Nothing is to be learned from there.
       super().keep(env)
 
 
@@ -197,6 +199,7 @@ def packing_env_cfg(
       "packed": TerminationTermCfg(func=packed, time_out=True),
       "fallen": TerminationTermCfg(func=fallen),
       "box_lost": TerminationTermCfg(func=box_lost),
+      "crate_lost": TerminationTermCfg(func=crate_lost),
       "broken": TerminationTermCfg(func=nan_detection),
     },
     sim=packing_sim_cfg(),

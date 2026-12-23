@@ -184,7 +184,7 @@ def test_the_log_says_how_far_episodes_get(env) -> None:
   }
   assert {name for name in log if name.startswith("Episode_Termination/")} == {
     f"Episode_Termination/{name}"
-    for name in ("time_out", "packed", "fallen", "box_lost", "broken")
+    for name in ("time_out", "packed", "fallen", "box_lost", "crate_lost", "broken")
   }
 
 

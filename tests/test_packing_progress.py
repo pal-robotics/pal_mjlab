@@ -1,5 +1,7 @@
 """How far a box is on its way into the crate, on boxes that are put there by hand."""
 
+import math
+
 import pytest
 import torch
 from mjlab.managers.termination_manager import TerminationTermCfg
@@ -12,6 +14,7 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   IN_VIEW_WEIGHT,
   box_lost,
   bring,
+  crate_lost,
   done,
   fallen,
   hand_distance,
@@ -24,6 +27,7 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   way_in,
 )
 from pal_mjlab.tasks.manipulation.packing.scene import (
+  CRATE_ENTITIES,
   CRATE_HEIGHTS,
   PackingRanges,
   build,
@@ -162,6 +166,68 @@ def test_a_box_that_leans_on_the_rim_is_not_inside(env) -> None:
   _look(env)
 
   assert not inside(env).any()
+
+
+def _tip_crate(env, degrees: float, pivot: float = 0.0) -> None:
+  """Turn the crate about its long lower edge, which stays where it is."""
+  crate = crate_pose(env).clone()
+  angle = torch.tensor([[math.radians(degrees)], [0.0], [0.0]], device=env.device)
+  turn = quat_mul(crate[:, 3:], quat_from_euler_xyz(*angle).expand(NUM_ENVS, 4))
+  edge = torch.zeros((NUM_ENVS, 3), device=env.device)
+  edge[:, 1] = pivot
+  crate[:, :3] += quat_apply(crate[:, 3:], edge) - quat_apply(turn, edge)
+  crate[:, 3:] = turn
+  for number, name in enumerate(CRATE_ENTITIES):
+    rows = torch.tensor([number], device=env.device)
+    env.scene[name].write_root_link_pose_to_sim(crate[rows], rows)
+  _look(env)
+
+
+@pytest.mark.parametrize("degrees", [180.0, 90.0, 45.0, 25.0])
+def test_nothing_is_inside_a_crate_that_does_not_stand(env, degrees) -> None:
+  """Upside down over the box, on its side, or leaning."""
+  _tip_crate(env, degrees)
+  _put_in_crate(env, 0, 0, LYING)
+  assert not inside(env).any() and not done(env).any()
+
+
+def test_a_crate_that_leans_a_little_still_counts(env) -> None:
+  _tip_crate(env, 15.0)
+  _put_in_crate(env, 0, 0, LYING)
+  assert inside(env).all()
+
+
+def test_a_box_under_the_crate_has_the_whole_way_to_go(env) -> None:
+  _put_in_crate(env, 0, 0, HALF_BOX)
+  crate = crate_pose(env).clone()
+  crate[:, 2] += crate_height(env)
+  upside_down = torch.tensor([[math.pi], [0.0], [0.0]], device=env.device)
+  crate[:, 3:] = quat_from_euler_xyz(*upside_down).expand(NUM_ENVS, 4)
+  for number, name in enumerate(CRATE_ENTITIES):
+    rows = torch.tensor([number], device=env.device)
+    env.scene[name].write_root_link_pose_to_sim(crate[rows], rows)
+  _look(env)
+  assert (way_in(env) > crate_height(env)).all()
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_tipping_the_crate_earns_nothing(env, side) -> None:
+  """Towards the box, 15 cm in front of it, or away from it."""
+  _put_in_crate(env, 0, -(INNER_WIDTH / 2 + 0.15), HALF_BOX)
+  before = bring(env)
+  tipped = 0.0
+  for _ in range(5):
+    _tip_crate(env, side * 15.0, -side * 0.2)
+    tipped += 15.0
+    assert (bring(env) <= before + 1e-4).all(), tipped
+
+
+def test_a_crate_that_lies_or_fell_off_the_table_is_lost(env) -> None:
+  assert not crate_lost(env).any()
+  _tip_crate(env, 45.0)
+  assert not crate_lost(env).any()
+  _tip_crate(env, 30.0)
+  assert crate_lost(env).all()
 
 
 def test_way_in_has_no_jumps(env) -> None:
@@ -318,6 +384,12 @@ def test_failures(env) -> None:
   place[:, 2] -= 0.02
   env.scene["box"].write_root_link_pose_to_sim(place[3:], ids + 3)
   _look(env)
+
+  assert not crate_lost(env).any()
+  crate = _pose(env, (0.6, 0.0, TABLE - 0.11)) + _origin(env)
+  env.scene["crate_120"].write_root_link_pose_to_sim(crate[:1], ids)
+  _look(env)
+  assert crate_lost(env).tolist() == [True, False, False, False]
 
   assert fallen(env).tolist() == [True, True, False, False]
   assert box_lost(env).tolist() == [False, False, False, True]
