@@ -5,52 +5,42 @@ python -m pal_mjlab.photoreal.watch
 mjlab's `play` opens the same viewer, but it only shows pictures of mjlab's own cameras.
 """
 
-import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
-import mujoco
 import numpy as np
-import torch
 import tyro
 import viser
-from mjlab.entity import EntityCfg
 from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.viewer import ViserPlayViewer
 
-from pal_mjlab.photoreal.demo_env import demo_env_cfg
+from pal_mjlab.photoreal.demo_env import TableRanges, demo_env_cfg
+from pal_mjlab.tasks.manipulation.mdp.motions import MotionPlayer
 
 _ENLARGE = 3
 """Times the size that the policy sees."""
+_LOW_TABLE = TableRanges(height=(0.5, 0.5), box_side=(0.05, 0.1))
+"""Low enough for the arms to move over it and what is on it."""
 
 
 @dataclass
 class WatchCfg:
   scans: tyro.conf.Positional[Path] = Path("../../scans")
   """The folder with a scene pack in */pack for each room, and maybe `textures`."""
+  motions: Path = Path("../../paradito_lejitos_benchmark")
+  """The motion library that the robot plays, clip after clip."""
+  clips: tuple[str, ...] = ("synth_carry_21021", "synth_sweep_46007")
+  """Both keep off the table, and the second turns the waist. With none it plays all."""
+  base_height: float | None = 0.64
+  """Metres. A crouch, to see more of the table. With None it is each clip's own."""
+  controller: str = "wbc_v2009"
+  """What balances the robot: an upper-body head of supermimic, by name or folder."""
   num_spots: int = 32
   """Most places in the rooms to choose from, 33 MB of GPU memory each."""
   seed: int = 0
   """The same one always shows the same scenes, in the same order."""
   device: str = "cuda:0"
-
-
-class Sway:
-  """Turns the waist slowly from side to side, so that there is something to watch."""
-
-  def __init__(self, env: RslRlVecEnvWrapper) -> None:
-    self._env = env.unwrapped
-    names = self._env.action_manager.get_term("joint_pos").target_names
-    self._waist = names.index("pelvis_2_joint")
-
-  def __call__(self, obs) -> torch.Tensor:
-    del obs
-    env = self._env
-    action = torch.zeros_like(env.action_manager.action)
-    seconds = env.episode_length_buf * env.step_dt
-    action[:, self._waist] = 0.2 * torch.sin(2 * math.pi / 6 * seconds)
-    return action
 
 
 class PictureViewer(ViserPlayViewer):
@@ -81,30 +71,23 @@ def watch_env_cfg(cfg: WatchCfg) -> ManagerBasedRlEnvCfg:
   if not packs:
     raise FileNotFoundError(f"no scene packs in {cfg.scans.resolve()}/*/pack")
   textures = cfg.scans / "textures"
-  env_cfg = demo_env_cfg(1, packs, str(textures) if textures.is_dir() else "")
+  env_cfg = demo_env_cfg(
+    1,
+    packs,
+    str(textures) if textures.is_dir() else "",
+    table=_LOW_TABLE,
+    controller=cfg.controller,
+  )
   env_cfg.scene.sensors[0].num_spots = cfg.num_spots
-  env_cfg.scene.entities["robot"] = _held(env_cfg.scene.entities["robot"])
   env_cfg.terminations.clear()
   env_cfg.seed = cfg.seed
   return env_cfg
 
 
-def _held(robot: EntityCfg) -> EntityCfg:
-  """Nothing balances the robot, so its pelvis hangs in the air where it starts."""
-
-  def spec_fn() -> mujoco.MjSpec:
-    spec = robot.spec_fn()
-    spec.delete(spec.joint("origin"))
-    # mjlab puts it on a base of its own, which it moves to the initial position.
-    spec.body("base_link").pos = (0, 0, 0)
-    return spec
-
-  return replace(robot, spec_fn=spec_fn)
-
-
 def main(cfg: WatchCfg) -> None:
   env = RslRlVecEnvWrapper(ManagerBasedRlEnv(watch_env_cfg(cfg), cfg.device))
-  PictureViewer(env, Sway(env)).run()
+  player = MotionPlayer(env.unwrapped, cfg.motions, cfg.clips, cfg.base_height)
+  PictureViewer(env, player).run()
   env.close()
 
 

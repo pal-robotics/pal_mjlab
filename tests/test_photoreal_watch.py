@@ -1,4 +1,4 @@
-"""The live view shows what the camera sees, of a robot that stays where it is."""
+"""The live view shows what the camera sees, of a robot that plays motions."""
 
 import numpy as np
 import pytest
@@ -10,10 +10,16 @@ pytest.importorskip("raywarp")
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from pal_mjlab.photoreal.scene_pack import make_pack
-from pal_mjlab.photoreal.watch import PictureViewer, Sway, WatchCfg, watch_env_cfg
+from pal_mjlab.photoreal.watch import PictureViewer, WatchCfg, watch_env_cfg
+from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
+from pal_mjlab.tasks.manipulation.mdp.motions import MotionPlayer
 from photoreal_rooms import make_room
+from test_motion_player import make_library
 
-pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
+pytestmark = pytest.mark.skipif(
+  not (wp.is_cuda_available() and STORED_CONTROLLERS.is_dir()),
+  reason="needs a GPU and pal_kangaroo_policies",
+)
 
 
 @pytest.fixture(scope="module")
@@ -23,7 +29,9 @@ def viewer(tmp_path_factory):
   pack.save(scans / "room" / "pack")
   env_cfg = watch_env_cfg(WatchCfg(scans))
   env = RslRlVecEnvWrapper(ManagerBasedRlEnv(env_cfg, "cuda:0"))
-  viewer = PictureViewer(env, Sway(env))
+  library = tmp_path_factory.mktemp("library")
+  make_library(library)
+  viewer = PictureViewer(env, MotionPlayer(env.unwrapped, library))
   viewer.setup()
   yield viewer
   viewer.close()
@@ -38,15 +46,19 @@ def _shown_after(viewer: PictureViewer, steps: int) -> np.ndarray:
   return viewer.picture.image
 
 
-def test_the_picture_is_live_and_the_robot_stays_up(viewer) -> None:
-  robot = viewer.env.unwrapped.scene["robot"]
-  waist = robot.find_joints("pelvis_2_joint")[0][0]
-  start, turned = _shown_after(viewer, 1), _shown_after(viewer, 75)
+def test_the_picture_is_live_and_the_robot_moves_on_its_feet(viewer) -> None:
+  env = viewer.env.unwrapped
+  robot, action = env.scene["robot"], env.action_manager.get_term("upper_body")
+  arms = robot.find_joints(action.joint_names, preserve_order=True)[0]
+  start, before = _shown_after(viewer, 1), action.target.clone()
 
-  assert (start != turned).any()
-  assert robot.data.joint_pos[0, waist].item() == pytest.approx(0.2, abs=0.05)
-  _shown_after(viewer, 175)  # by now it would have fallen
-  assert robot.data.root_link_pos_w[0].tolist() == pytest.approx([0, 0, 0.9])
+  later = _shown_after(viewer, 300)
+
+  assert (start != later).any()
+  assert not robot.is_fixed_base
+  assert (action.target - before).abs().max() > 0.3
+  assert (robot.data.joint_pos[:, arms] - action.target[:, :-1]).abs().max() < 0.1
+  assert robot.data.projected_gravity_b[0, 2] < -0.99
 
 
 def test_a_reset_shows_another_place(viewer) -> None:
@@ -56,3 +68,15 @@ def test_a_reset_shows_another_place(viewer) -> None:
 
   assert (_shown_after(viewer, 0) != before).any()
   assert rooms.yaw.numpy() != yaw
+
+
+def test_the_table_stays_below_the_arms(viewer) -> None:
+  env = viewer.env.unwrapped
+  top = env.scene["table"].indexing.geom_ids[0]
+  box = env.scene["box"].indexing.geom_ids[0]
+  for _ in range(3):
+    viewer.reset_environment()
+
+    place, half = env.sim.data.geom_xpos[0], env.sim.model.geom_size[0]
+    assert (place[top, 2] + half[top, 2]).item() == pytest.approx(0.5)
+    assert (place[box, 2] + half[box, 2]).item() < 0.61

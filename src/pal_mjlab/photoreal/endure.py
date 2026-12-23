@@ -21,6 +21,8 @@ from pal_mjlab.photoreal.room import NOWHERE
 class EndureCfg:
   packs: tuple[str, ...]
   textures: str = ""
+  controller: str = "wbc_v2009"
+  """What balances the robots: its name, or its folder where there is no good_rl_ws."""
   num_envs: int = 512
   minutes: float = 30.0
   swap_minutes: float = 5.0
@@ -64,7 +66,13 @@ def endure(cfg: EndureCfg) -> bool:
   Good is that no more memory is in use than at first, and no light is an invalid number.
   """
   packs, device = list(cfg.packs), cfg.device
-  env_cfg = demo_env_cfg(cfg.num_envs, cfg.packs, cfg.textures, episode_length_s=2.0)
+  env_cfg = demo_env_cfg(
+    cfg.num_envs,
+    cfg.packs,
+    cfg.textures,
+    episode_length_s=2.0,
+    controller=cfg.controller,
+  )
   env = ManagerBasedRlEnv(env_cfg, device)
   _start_over(env)
   camera = env.scene["camera"]

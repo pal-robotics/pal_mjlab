@@ -1,4 +1,4 @@
-"""An environment to film: Kangaroo holds its pose at a table that is never the same.
+"""An environment to film: Kangaroo stands at a table that is never the same.
 
 It has no rewards. It shows how a task uses the camera, and what its images look like.
 """
@@ -29,6 +29,7 @@ from pal_mjlab.photoreal.demo_scene import (
 )
 from pal_mjlab.photoreal.randomize import VARIED, PhotorealRanges, randomize_look
 from pal_mjlab.photoreal.sensor import PhotorealCamera, PhotorealCameraCfg
+from pal_mjlab.tasks.manipulation.mdp.actions import UpperBodyActionCfg
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -123,10 +124,11 @@ def demo_env_cfg(
   ranges: PhotorealRanges = VARIED,
   table: TableRanges | None = VARIED_TABLE,
   episode_length_s: float = 2.0,
+  controller: str = "wbc_v2009",
 ) -> ManagerBasedRlEnvCfg:
   """Without `table` ranges the table stays as `manipulation_scene_cfg` has it.
 
-  Nothing balances the robot, so it starts to tip over after two seconds.
+  The controller keeps the robot on its feet; see `UpperBodyActionCfg`.
   """
   camera = PhotorealCameraCfg(name="camera", packs=packs, textures=textures)
   scene = manipulation_scene_cfg(num_envs, (camera,))
@@ -142,9 +144,12 @@ def demo_env_cfg(
       )
     },
     actions={
-      "joint_pos": JointPositionActionCfg(
-        entity_name="robot", actuator_names=(".*",), use_default_offset=True
-      )
+      "upper_body": UpperBodyActionCfg(controller=controller),
+      "grippers": JointPositionActionCfg(
+        entity_name="robot",
+        actuator_names=("gripper_.*_finger_joint",),
+        use_default_offset=True,
+      ),
     },
     events={
       "pose": EventTermCfg(func=reset_scene_to_default, mode="reset"),
