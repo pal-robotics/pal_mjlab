@@ -291,7 +291,12 @@ places, 27 materials, physics not included:
 | Four shade rays instead of two, lamps marked by area | 858 | 5,768 |
 
 kirby: part 1 15,735 images/s, 5,532 MiB; part 2 6,257 images/s, 8,088 MiB. That is over the
-6 GB of goal 4. Why it takes 2.3 GB more than on the laptop is not known yet.
+6 GB of goal 4. Of the 2.3 GB more than on the laptop, 2.0 are
+raywarp's scratch memory: it draws in chunks, sized to the GPU's cache where that holds enough
+rays for all cores, and otherwise to 2 GiB. On the laptop that is 1 robot at a time, on kirby
+105. Forced to 105, the laptop takes 2.0 GB more as well. 20 at a time would save 1.6 GB on
+kirby, at 1% of the foreground's speed on the laptop, but only through raywarp's internal
+`tuning`. The driver takes the other 0.3 GB.
 
 A matt grey and a chrome ball in each of the 32 places are as bright as the sum of all light
 that reaches them, within 1% on average. 25 places have a main light; the others are in the
