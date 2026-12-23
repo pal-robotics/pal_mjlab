@@ -75,7 +75,7 @@ def dress(spec: mujoco.MjSpec) -> None:
       # A copy for each material. mjlab's viewer draws the parts of a body that share a
       # texture as one mesh, and garbles the texture if their materials differ.
       wear = f"{names[surface]}_wear"
-      _add_texture(spec, wear, image)
+      add_texture(spec, wear, image)
       for role in (mujoco.mjtTextureRole.mjTEXROLE_RGB, _ROUGHNESS):
         material.textures[role] = wear
 
@@ -125,7 +125,7 @@ def add_library(
       path = folder / name / f"{file}.png"
       if path.exists():
         texture = f"{_PREFIX}{name}_{file}"
-        _add_texture(spec, texture, np.asarray(Image.open(path)), file == "colour")
+        add_texture(spec, texture, np.asarray(Image.open(path)), file == "colour")
         material.textures[role] = texture
     for use in about["for"]:
       uses.setdefault(use, []).append(material.name)
@@ -134,7 +134,7 @@ def add_library(
   return uses, dyed
 
 
-def _add_texture(
+def add_texture(
   spec: mujoco.MjSpec, name: str, image: np.ndarray, colour: bool = False
 ) -> None:
   if image.ndim == 2:
