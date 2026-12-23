@@ -220,15 +220,17 @@ def test_the_inside_is_darker_the_deeper_it_is():
 def test_hollows_between_the_ribs_are_dark():
   """The sides of the ribs have texture of their own, darkest where they meet the wall."""
   shape, parts = outside(0.24, "ribbed"), sheet(0.24, "ribbed")
-  arrives = plastic(0.24, "ribbed", 0.3)["orm"][..., 0] / 255
+  arrives, roughness, _ = np.moveaxis(plastic(0.24, "ribbed", 0.3)["orm"], -1, 0) / 255
 
-  def at(around: float, up: float = 0.15) -> float:
+  def at(around: float, up: float = 0.15, image=arrives) -> float:
     x = np.interp(around, shape.around, shape.flat_around) / parts.size[0]
     y = np.interp(up, shape.up, shape.flat_up) / parts.size[1]
-    return arrives[int(y * arrives.shape[0]), int(x * arrives.shape[1])]
+    return image[int(y * image.shape[0]), int(x * image.shape[1])]
 
   edge = MIDDLES[1] + 0.0585 + 0.0015  # of an upright rib of the long side
   top, foot, panel = at(edge - 0.0015), at(edge + 0.0002), at(edge + 0.09)
   assert foot < 0.8 * panel and top > 0.9 and panel > 0.9
+  side = at(edge - 0.0002, image=roughness)
+  assert side > 0.9 > 0.6 > at(edge + 0.09, image=roughness), "it reflects the room"
   widths = np.diff(np.interp([edge - 0.0005, edge], shape.around, shape.flat_around))
   assert widths[0] > 0.8 * (SIDE - WALL)

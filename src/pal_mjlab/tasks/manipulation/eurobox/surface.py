@@ -49,7 +49,7 @@ def plastic(height: float, design: Design, wear: float) -> dict[str, np.ndarray]
   second is the light from around that arrives, roughness and metalness.
   """
   parts, rng = sheet(height, design), np.random.default_rng(round(100 * wear))
-  open_sky, edge, proud, soft, patchy, fine = _crate_maps(height, design)
+  open_sky, steep, edge, proud, soft, patchy, fine = _crate_maps(height, design)
   hollow = 1 - open_sky
   scratches, scuffs = _marks(rng, parts, proud)
 
@@ -67,6 +67,9 @@ def plastic(height: float, design: Design, wear: float) -> dict[str, np.ndarray]
 
   roughness = _ROUGHNESS + 0.02 * fine + 0.03 * soft
   roughness += wear * (0.12 * scuffs + 0.15 * scratches + 0.1 * dirt + 0.05)
+  # The sides of the ribs face each other, but the renderer has them reflect the windows of
+  # the room. From afar that is a row of bright dots, so what cannot see the room is dull.
+  roughness += np.maximum(steep, 0.6 * hollow) * (1 - roughness)
   maps["orm"] = _bytes(np.stack([open_sky, roughness, np.zeros_like(shade)], -1))
 
   # Heights in metres: grain, scratches, and the slight waves of a panel that has cooled.
@@ -103,14 +106,14 @@ def label(number: int) -> np.ndarray:
 def _crate_maps(height: float, design: Design) -> tuple[np.ndarray, ...]:
   """What all crates of a kind share, per texel.
 
-  From 0 to 1, the share of the light from around that arrives, how close it is to an edge,
-  and how much it is rubbed against; and three sizes of noise.
+  From 0 to 1, the share of the light from around that arrives, whether it is the side of a
+  rib, how close it is to an edge, and how much it is rubbed against; and three sizes of noise.
   """
   parts, rng = sheet(height, design), np.random.default_rng(0)
   across = (np.arange(_WIDE) + 0.5) / _WIDE * parts.size[0]
   up = (np.arange(_HIGH) + 0.5)[:, None] / _HIGH * parts.size[1]
   metre = np.array([_HIGH / parts.size[1], _WIDE / parts.size[0]])
-  open_sky, edge, proud = np.ones((_HIGH, _WIDE)), *np.zeros((2, _HIGH, _WIDE))
+  open_sky, steep, edge, proud = np.ones((_HIGH, _WIDE)), *np.zeros((3, _HIGH, _WIDE))
 
   shape = outside(height, design)
   rows = up[:, 0] < shape.flat_up[-1]
@@ -122,6 +125,8 @@ def _crate_maps(height: float, design: Design) -> tuple[np.ndarray, ...]:
   for reach, much in ((0.003, 0.4), (0.01, 0.6)):
     lower = np.clip(_smooth(out, reach * metre) - out, 0, None) / SIDE
     open_sky[rows] *= 1 - much * lower / (lower + 0.15)
+  slope = np.hypot(*(np.gradient(out, axis=i) * metre[i] for i in (0, 1)))
+  steep[rows] = np.clip(2 * _smooth((slope > 0.2) * 1.0, 1), 0, 1)
   edge[rows] = np.clip((out - _smooth(out, 0.0015 * metre)) / 0.002, 0, 1)
   proud[rows] = (out / SIDE) ** 2
 
@@ -140,13 +145,17 @@ def _crate_maps(height: float, design: Design) -> tuple[np.ndarray, ...]:
   sky = _open_above_floor(
     height - FLOOR, HALF[0] + x, HALF[0] - x, HALF[1] + y, HALF[1] - y
   )
-  open_sky[rows] = np.where(floor, sky, 1)
+  # The underside has a lattice of thin ribs (c), here only painted.
+  x = across - parts.underside[0] - LENGTH / 2
+  y = up[rows] - parts.floor[1] - WIDTH / 2
+  lattice = [np.abs((x + way * y) / 0.028 % 1 - 0.5) < 0.05 for way in (-1, 1)]
+  open_sky[rows] = np.where(floor, sky, np.where(lattice[0] | lattice[1], 1, 0.35))
   proud[rows] = 0.8
 
   rows = (up[:, 0] > parts.rim[1]) & (up[:, 0] < parts.rim[1] + 0.02)
   edge[rows], proud[rows] = 0.45, 1
   noises = (_noise(rng, metres, parts) for metres in (0.13, 0.03, 0.003))
-  return open_sky, edge, proud, *noises
+  return open_sky, steep, edge, proud, *noises
 
 
 def _open_above_wall(deep, facing, left, right) -> np.ndarray:
