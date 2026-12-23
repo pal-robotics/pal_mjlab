@@ -13,7 +13,11 @@ from pal_mjlab.tasks.manipulation.mdp.actions import (
 )
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing.scene import SCENE_FIELDS, PackingRanges
-from pal_mjlab.tasks.manipulation.packing.starts import StartStates, start_at
+from pal_mjlab.tasks.manipulation.packing.starts import (
+  KINDS,
+  StartStates,
+  start_at,
+)
 from test_eurobox import unpainted
 from test_upper_body_action import standing_env_cfg
 
@@ -252,3 +256,23 @@ def test_states_are_the_same_from_a_file(held, tmp_path) -> None:
   again = StartStates.load(tmp_path / "new" / "states.pt", get_test_device())
   assert again.values.keys() == held[0].values.keys()
   assert all(torch.equal(again.values[k], v) for k, v in held[0].values.items())
+
+
+def test_a_file_knows_its_kinds_by_name(held, tmp_path) -> None:
+  """So that a library still means the same when a kind is added."""
+  file = tmp_path / "states.pt"
+  states = held[0].take(torch.tensor([0, 1]))
+  states.values["kind"][:] = torch.tensor([KINDS.index("in_hand"), 0])
+  states.save(file)
+  content = torch.load(file, weights_only=True)
+  content["kinds"] = ("in_hand", "real")
+  content["values"]["kind"] = torch.tensor([0, 1])
+  torch.save(content, file)
+  again = StartStates.load(file, get_test_device())
+  assert again.kind.tolist() == [KINDS.index("in_hand"), KINDS.index("real")]
+
+
+def test_a_file_without_names_is_refused(held, tmp_path) -> None:
+  torch.save(held[0].values, tmp_path / "old.pt")
+  with pytest.raises(ValueError, match="kinds"):
+    StartStates.load(tmp_path / "old.pt", get_test_device())

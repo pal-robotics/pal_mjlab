@@ -37,7 +37,7 @@ def test_real_starts_never_go_under_a_fifth(success) -> None:
 
 def test_all_real_when_it_is_mastered() -> None:
   shares = shares_of_kinds(_success(0.5, real=1.0), ALL)
-  assert shares.tolist() == [1.0] + [0.0] * 6
+  assert shares.tolist() == [1.0] + [0.0] * (len(KINDS) - 1)
 
 
 def test_prefers_two_in_three() -> None:
@@ -55,7 +55,9 @@ def test_works_before_there_are_own_moments() -> None:
   assert (shares[stored] > 0.1).all()
   assert shares.sum().item() == pytest.approx(1.0)
   only_real = torch.arange(len(KINDS)) == 0
-  assert shares_of_kinds(_success(0.0), only_real).tolist() == [1.0] + [0.0] * 6
+  assert shares_of_kinds(_success(0.0), only_real).tolist() == [1.0] + [0.0] * (
+    len(KINDS) - 1
+  )
 
 
 def test_success_is_that_of_the_last_episodes() -> None:
@@ -76,6 +78,7 @@ def test_success_is_that_of_the_last_episodes() -> None:
 
 
 ROBOTS, OWN, STEPS = 32, 48, 10
+FIRST_OWN = KINDS.index("own_loose")
 
 
 @pytest.fixture(scope="module")
@@ -92,7 +95,7 @@ def env(tmp_path_factory):
     env = ManagerBasedRlEnv(cfg, get_test_device())
     env.reset(seed=0)
     everyone = torch.arange(ROBOTS, device=env.device)
-    StartStates.capture(env, everyone, 1 + everyone % 3).save(file)
+    StartStates.capture(env, everyone, 1 + everyone % (FIRST_OWN - 1)).save(file)
     env.close()
     cfg.events["starts"] = EventTermCfg(
       func=StartSampler, mode="reset", params={"library": str(file), "own": OWN}
@@ -127,8 +130,10 @@ def test_episodes_start_at_the_stored_states(env) -> None:
     known = away.amin(1) < 1e-4
     assert torch.equal(known, sampler.kind > 0)
   counts = torch.bincount(torch.cat(kinds), minlength=len(KINDS))
-  assert counts[4:].sum() == 0  # The robots did not live long enough to have moments.
-  assert (counts[:4] > 0.1 * counts.sum()).all()
+  assert (
+    counts[FIRST_OWN:].sum() == 0
+  )  # The robots did not live long enough to have moments.
+  assert (counts[:FIRST_OWN] > 0.05 * counts.sum()).all()
 
 
 def test_moments_of_their_own_come_in_and_the_oldest_go(env) -> None:
@@ -137,12 +142,12 @@ def test_moments_of_their_own_come_in_and_the_oldest_go(env) -> None:
   _steps(env, 3 * STEPS)
   own = sampler.states.kind[ROBOTS:]
   assert len(own) == OWN
-  assert (own >= KINDS.index("own_loose")).all()
+  assert (own >= FIRST_OWN).all()
   before = sampler.states.values["robot/pose"][ROBOTS:].clone()
   _steps(env, 3 * STEPS)
   after = sampler.states.values["robot/pose"][ROBOTS:]
   assert (before != after).any(1).all()
-  assert (sampler.kind > 3).any()
+  assert (sampler.kind >= FIRST_OWN).any()
   log = env.extras["log"]
   assert {f"Starts/share_{kind}" for kind in KINDS} < set(log)
   assert {f"Starts/success_{kind}" for kind in KINDS} < set(log)
@@ -162,7 +167,7 @@ def test_failed_states_are_not_kept(env) -> None:
     box.write_root_link_pose_to_sim(gone, numbers[8:])
     _steps(env, 1)
   states = _sampler(env).states
-  own = states.take((states.kind > 3).nonzero()[:, 0])
+  own = states.take((states.kind >= FIRST_OWN).nonzero()[:, 0])
   assert len(own) > 16
   height = own.values["box/pose"][:, 2] - own.values["layout/table_height"]
   assert height.min() > -0.1
@@ -179,11 +184,11 @@ def test_success_counts_for_the_kind_that_the_episode_started_as(env) -> None:
   # The box of those that started in the hand is done, for the second that it takes.
   done = "pal_mjlab.tasks.manipulation.packing.progress.done"
   with pytest.MonkeyPatch.context() as patch:
-    patch.setattr(done, lambda env: kinds == 1)
+    patch.setattr(done, lambda env: kinds == KINDS.index("in_hand"))
     for _ in range(50):
       env.termination_manager.get_term_cfg("packed").func(env)
     _steps(env, 1)
   present = torch.bincount(kinds, minlength=len(KINDS)) > 0
   wanted = torch.where(present, 0.0, 0.5)
-  wanted[1] = 1.0
+  wanted[KINDS.index("in_hand")] = 1.0
   assert sampler.success.mean().tolist() == wanted.tolist()

@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 KINDS = (
   "real",
+  "at_box",
   "in_hand",
   "over_crate",
   "inside",
@@ -35,7 +36,8 @@ KINDS = (
   "own_held",
   "own_over",
 )
-"""The real start, those of the library of grasps, and moments of the policy's own."""
+"""The real start, those of the library that `make_grasps` fills, and moments of the
+policy's own."""
 
 OVER_CRATE = 0.15
 """Metres of `way_in`. A box with less left to go counts as over the crate."""
@@ -116,12 +118,20 @@ class StartStates:
     )
 
   def save(self, path: Path) -> None:
+    """With the names of the kinds, whose numbers may change."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({name: value.cpu() for name, value in self.values.items()}, path)
+    values = {name: value.cpu() for name, value in self.values.items()}
+    torch.save({"kinds": KINDS, "values": values}, path)
 
   @classmethod
   def load(cls, path: Path, device: str) -> StartStates:
-    return cls(torch.load(path, map_location=device, weights_only=True))
+    content = torch.load(path, map_location=device, weights_only=True)
+    if "kinds" not in content:
+      raise ValueError(f"{path} does not name its kinds of start: make it again")
+    values, names = content["values"], content["kinds"]
+    numbers = torch.tensor([KINDS.index(name) for name in names], device=device)
+    values["kind"] = numbers[values["kind"]]
+    return cls(values)
 
 
 def start_at(

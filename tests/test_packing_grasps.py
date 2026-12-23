@@ -12,7 +12,11 @@ from mjlab.utils.lab_api.math import (
   quat_apply_inverse,
 )
 from packing_env import packing_env_cfg
-from pal_mjlab.tasks.manipulation.mdp.actions import GripperActionCfg, hold_still
+from pal_mjlab.tasks.manipulation.mdp.actions import (
+  GripperActionCfg,
+  action_target,
+  hold_still,
+)
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing.make_grasps import (
   GraspMaker,
@@ -52,8 +56,8 @@ def maker(env) -> GraspMaker:
 
 @pytest.fixture(scope="module")
 def library(maker) -> StartStates:
-  states, share = make_grasps(maker, COUNT, scenes=1)
-  assert 0.1 < share <= 1
+  states, shares = make_grasps(maker, COUNT, scenes=1)
+  assert all(0.1 < share <= 1 for share in shares.values())
   return states
 
 
@@ -95,6 +99,59 @@ def test_grasps_hold_in_another_robot(env, library, kind) -> None:
   assert env.scene["robot"].data.projected_gravity_b[:, 2].max() < -0.97
 
 
+def _side_at_box(env) -> torch.Tensor:
+  """The hand that is nearer to the box, 0 for left."""
+  robot = env.scene["robot"]
+  hands = robot.find_bodies("gripper_(left|right)_grasping_link")[0]
+  away = env.scene["box"].data.root_link_pos_w[:, None]
+  return (away - robot.data.body_link_pos_w[:, hands]).norm(dim=2).argmin(1)
+
+
+def test_at_the_box_an_open_hand_is_around_it(env, library) -> None:
+  _start_all(env, library, "at_box")
+  robot, box = env.scene["robot"], env.scene["box"]
+  side = _side_at_box(env)
+  assert 0.3 <= (side == 0).float().mean() <= 0.7
+  assert action_target(env, "grippers").min() > 0.0699
+  assert not (env.scene["box_in_hand"].data.found > 0).any()
+  # It lies on one of its long faces.
+  up = matrix_from_quat(box.data.root_link_quat_w)[:, 2].abs()
+  assert up[:, 0].max() < 1e-3 and up[:, 1:].amax(1).min() > 0.9999
+  over = box.data.root_link_pos_w[:, 2] - env.extras["packing"]["table_height"]
+  assert torch.allclose(over, _tall(env), atol=1e-3)
+  # The fingers point down, and one is as high as the other.
+  hands = robot.find_bodies("gripper_(left|right)_grasping_link")[0]
+  quat = robot.data.body_link_quat_w[:, hands][torch.arange(COUNT), side]
+  axes = matrix_from_quat(quat)[:, 2]
+  assert axes[:, 0].max() < -0.49 and axes[:, 1].abs().max() < 0.27
+
+
+def test_at_the_box_half_of_the_hands_are_still_a_little_back(env, library) -> None:
+  _start_all(env, library, "at_box")
+  # Along the fingers, from where they would close to the middle of the box.
+  back = library.take(library.kind == KINDS.index("at_box")).values["box/pose"]
+  assert len(back) > 0.3 * COUNT
+  near = _in_hand(env)[:, 0]
+  assert 0.25 < (near > 0.045).float().mean() < 0.75
+
+
+def test_closing_and_lifting_takes_the_box_along(env, library) -> None:
+  """With the body and not the arm, for the hands that are already at the box."""
+  _start_all(env, library, "at_box")
+  at_box = _in_hand(env)[:, 0] < 0.03
+  start = env.scene["box"].data.root_link_pos_w[:, 2].clone()
+  action = hold_still(env)
+  action[:, -2:] = -1.0
+  for _ in range(40):
+    env.step(action)
+  action[:, 15] = 1.0  # the height of the body
+  for _ in range(40):
+    env.step(action)
+  lifted = env.scene["box"].data.root_link_pos_w[:, 2] - start > 0.02
+  assert at_box.sum() > 10
+  assert lifted[at_box].float().mean() > 0.9
+
+
 def test_a_grasp_is_put_in_different_scenes(maker) -> None:
   states, _ = make_grasps(maker, COUNT, scenes=2)
   held = states.take(states.kind == KINDS.index("in_hand"))
@@ -112,7 +169,7 @@ def test_both_hands_occur(env, library) -> None:
   assert 0.3 <= touching[:, 0].float().mean() <= 0.7
 
 
-@pytest.mark.parametrize("kind", ["in_hand", "over_crate", "inside"])
+@pytest.mark.parametrize("kind", ["at_box", "in_hand", "over_crate", "inside"])
 def test_no_box_starts_inside_something(env, library, kind) -> None:
   _start_all(env, library, kind)
   data = env.sim.data
@@ -121,8 +178,8 @@ def test_no_box_starts_inside_something(env, library, kind) -> None:
   box = (geoms == env.scene["box"].indexing.geom_ids[0]).any(1)
   assert box.any()
   robot = torch.isin(geoms, env.scene["robot"].indexing.geom_ids).any(1)
-  # The contacts give: a finger at the edge of a narrow box sinks in by up to 3.4 mm.
-  assert (depth < torch.where(robot, 0.005, 0.002))[box].all()
+  # The contacts give, those of the fingers more than the others.
+  assert (depth < torch.where(robot, 0.0035, 0.002))[box].all()
   # Nor does the robot touch the table or a crate.
   things = [n for n in env.scene.entities if n == "table" or n.startswith("crate")]
   things = torch.cat([env.scene[name].indexing.geom_ids for name in things])
