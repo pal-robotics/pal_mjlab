@@ -6,7 +6,11 @@ from conftest import get_test_device
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
-from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse
+from mjlab.utils.lab_api.math import (
+  matrix_from_quat,
+  quat_apply,
+  quat_apply_inverse,
+)
 from packing_env import packing_env_cfg
 from pal_mjlab.tasks.manipulation.mdp.actions import GripperActionCfg, hold_still
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
@@ -122,6 +126,20 @@ def test_no_box_starts_inside_something(env, library, kind) -> None:
   things = torch.cat([env.scene[name].indexing.geom_ids for name in things])
   robot = torch.isin(geoms, env.scene["robot"].indexing.geom_ids).any(1)
   assert not (robot & torch.isin(geoms, things).any(1)).any()
+
+
+def test_the_fingers_take_hold_across_their_whole_width(maker) -> None:
+  """Held only by a corner, a box works its way out when the arm moves."""
+  maker._stand(maker.robot.data.default_joint_pos)
+  side = maker.everyone % 2
+  maker._put_in_hand(side)
+  maker.env.sim.forward()
+  hand, box = maker.hand(side), maker.box.data.root_link_pose_w
+  for across in (-0.01, 0.0, 0.01):
+    point = hand.new_tensor([[-0.015, 0.0, across]]).expand(COUNT, 3)
+    point = hand[:, :3] + quat_apply(hand[:, 3:], point)
+    local = quat_apply_inverse(box[:, 3:], point - box[:, :3])
+    assert (local.abs() <= maker.env.extras["packing"]["box_half"] + 1e-4).all()
 
 
 def test_a_box_against_a_leg_is_noticed(maker) -> None:

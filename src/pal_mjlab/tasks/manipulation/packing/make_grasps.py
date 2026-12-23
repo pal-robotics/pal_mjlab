@@ -78,6 +78,8 @@ _AWAY = 10.0
 """Metres ahead, where table and crate are while a grasp is made."""
 _WIDEST = 0.057
 """Metres. The open fingers are 60 mm apart."""
+_DEPTH = (-0.028, -0.018)
+"""Metres from the grasping frame to where the box begins, between the open fingers."""
 _CLEAR = 0.02
 """Metres that table and crate stay under everything that is held over them."""
 _LARGEST_SLIP = 0.01
@@ -290,11 +292,11 @@ class GraspMaker:
     thin = torch.stack([turn.sin(), turn.cos()], 1)
     shift = 0.5 * (2 * torch.rand_like(row) - 1) * (half[:, 0] - 0.02)
     middle = shift[:, None] * long
-    # How deep it sits is counted where the fingers are, 2 cm to each side of the middle.
-    # There a line along the hand's x enters the box at the later of its two entries.
-    lines = torch.linspace(-0.02, 0.02, 9, device=row.device)
+    # The pads of the fingers are 2 cm wide. How deep the box sits is counted where it
+    # reaches in least: held only by a corner, it works its way out when the arm moves.
+    # A line along the hand's x enters the box at the later of its two entries.
+    lines = torch.linspace(-0.01, 0.01, 5, device=row.device)
     enters = torch.full((len(row), len(lines)), -torch.inf, device=row.device)
-    leaves = -enters
     for axis, size in ((long, half[:, 0]), (thin, flat)):
       start = (lines - middle[:, 1:]) * axis[:, 1:] - middle[:, :1] * axis[:, :1]
       along = torch.where(axis[:, :1].abs() < 1e-4, 1e-4, axis[:, :1])
@@ -302,10 +304,8 @@ class GraspMaker:
         [(-size[:, None] - start) / along, (size[:, None] - start) / along]
       )
       enters = torch.maximum(enters, ends.amin(0))
-      leaves = torch.minimum(leaves, ends.amax(0))
-    nearest = torch.where(enters < leaves, enters, torch.inf).amin(1)
-    depth = -0.027 + 0.017 * torch.rand_like(row)
-    middle[:, 0] += depth - nearest
+    low, high = _DEPTH
+    middle[:, 0] += low + (high - low) * torch.rand_like(row) - enters.amax(1)
     place = torch.stack([middle[:, 0], zero, middle[:, 1]], 1)
 
     hand = self.hand(side)
