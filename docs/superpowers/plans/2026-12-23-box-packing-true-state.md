@@ -2,7 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status, 2026-12-23: a draft to read next to the design. Nothing is built before Oscar approves both.**
+**Status: approved by Oscar on 2026-12-23, 20:15, with the design.** What he added:
+
+- DINOv3 without the CNN, the extra output, the limits (5 %, 90 %, 5 points, three nights) and all calls marked * in the design: yes.
+- A small reward for keeping the box in view is allowed (Task 2).
+- As many robots as is best, by measurement, up to 4,096, also beyond 13 GB (Task 4).
+- All processed rooms are kept. The smeared views only leave a clean subset, which training uses; tests may use everything (Task 3).
+- Each logical step is built in a session of its own. The supervising session checks every step, merges it into `feat/box-packing`, and passes the stops below in Oscar's place while he is away until 2026-12-24, 8:00. The films and numbers go into the morning report.
 
 **Goal:** Kangaroo stands at a table and puts one small cardboard box into the eurobox, first with a policy that knows the true state. That proves the scene, the rewards and the starts before any night of images.
 
@@ -12,20 +18,20 @@
 
 **Spec:** `~/exchange/agora/photorealism/2026-12-23_box-packing-design.pdf`
 
-**Part 2**, written after this part's results: the image policy (attention reader, memory, storage of image features, extra output), one night on kirby, the final judgement. Design steps 4 and 5.
+**Part 2** is `2026-12-23-box-packing-images.md`: the image policy, up to a training that is ready to launch. Design steps 4 and 5.
 
 ## You get a result, and we stop, after
 
 | Task | Design step | What you see |
 |---|---|---|
-| 4 | 1 | The scene in the viewer; speed and memory on kirby with 512, 1,024 and 2,048 robots, to choose from |
+| 4 | 1 | The scene in the viewer; speed and memory on kirby with 512 to 4,096 robots |
 | 6 | 2 | A film of grasps that hold |
 | 8 | 3 | Success of the true-state policy from the real start. It passes at 90 % |
 
 ## Global constraints
 
-- Work in a worktree on a branch from `feat/photoreal`. Nothing is pushed or merged without Oscar's word.
-- No reward for a certain hand, path or pose, for keeping the box in view, or for scripted stages.
+- Each session works in its own worktree, on a branch from `feat/box-packing`. Only the supervising session merges. Nothing is pushed without Oscar's word.
+- No reward for a certain hand, path or pose, or for scripted stages. The one for keeping the box in view stays small.
 - Control at 50 Hz (`decimation=4`, `timestep=0.005`), `grasping_solver_cfg()`, images every 0.1 s, episodes of 10 s.
 - Success is only ever reported from the real start.
 - Every random range lives in one frozen dataclass, `PackingRanges`. A range of zero width fixes its value.
@@ -95,6 +101,7 @@ All four crates are in every scene; the three not in use are parked 30 m behind 
   - `hand_distance`: from the box's centre to the nearer `gripper_(left|right)_grasping_link`, which lies 1.4 cm from the middle between the fingertips.
   - `touched`: any gripper geom in contact with the box, from a `ContactSensorCfg` named `box_in_hand`.
   - Rewards: `reach = where(inside, 1, 1 - tanh(hand_distance / 0.2))`; `bring = 1 - tanh(way_in / 0.5)`; `packing_reward = reach * (1 + bring) + 2 * done`, with `done = inside & ~touched`.
+  - `in_view`: 1 if the box's centre is within the upper torso camera's picture, by geometry alone (what covers it does not count), or if the box is inside; else 0. Weight 0.1, in both the true-state and the image task, so that a true-state teacher would also learn to look.
   - Terminations: `fallen` (tilt over 60° or base under 0.5 m), `box_lost` (box more than 10 cm under the table top), `packed` (`done` for 1 s without a break, `time_out=True`).
 
 `packed` ends the episode as a time-out, so that PPO still counts the reward to come. As a plain ending it would teach the policy not to finish. Both rewards fall as `1 - tanh`, not as mjlab's bell: 60 cm from the box, or with a tall crate in between, the bell is flat and the policy would feel nothing.
@@ -105,6 +112,8 @@ All four crates are in every scene; the three not in use are parked 30 m behind 
   - `test_lifting_pays`: 5 cm up from the table raises `bring` by at least 0.01 for every crate height, 10 to 40 cm beside the opening. (Worked out: 0.014 at the worst; mjlab's bell of 30 cm gives 0.000 there.)
   - `test_letting_go_pays`: box inside with contact < box inside without contact, wherever the hand is.
   - `test_later_stages_pay_more`: hand at the box < held over the opening < inside < done.
+  - `test_in_view`: box in front of the upright robot at 60 cm yes; at 30 cm no, and yes after a crouch; behind it no; inside the crate always yes.
+  - `test_looking_never_beats_moving_on`: 0.1 is less than what each later stage adds.
   - `test_packed_needs_a_whole_second`: 49 steps no, 50 yes; one touch starts the count again.
 - [ ] **Step 2:** They fail. **Step 3:** Implement. **Step 4:** They pass.
 - [ ] **Step 5:** Commit: `Reward a box on its way into the crate`.
@@ -115,7 +124,9 @@ All four crates are in every scene; the three not in use are parked 30 m behind 
 
 **Interfaces:**
 - Produces: `bake_scene --camera-height FLOAT --height-spread FLOAT` (defaults 1.385 and 0.075, today's), passed on to `make_pack`; `report --heights LOW HIGH`, which compares views over that range of camera heights.
-- The bakes themselves are made by the scans session, as `pack_low/` beside `pack/`. The standing versions stay.
+- The bakes themselves were made by the scans session, as `pack_low/` beside `pack/`. The standing versions stay.
+- A clean subset of the three rooms with smears: `pack_low_clean/` beside `pack_low/` in `google_room`, `house_kitchen` and `house_living`, from a copy with `scans/keep_places.py`. Nothing is taken out of the others. `scans/training_rooms.txt` and `scans/test_rooms.txt` list the packs of the training and of the final test (`parking_garage`, `leimen_hall`).
+- `watch` finds the crouch versions, and `bake_scene` shares one search tree between its render contexts, as `scans/lightly.py` does.
 
 **The setting: 1.26 m, spread 0.17 m**, four panoramas a place as before. Measured on 2026-12-23 with 24 views per height; match to the scan in dB:
 
@@ -147,7 +158,7 @@ Eight panoramas gain 0.2 to 1.2 dB, hardly visible, for twice the memory. With `
 - [ ] **Step 2–4:** Fail, implement, pass.
 - [ ] **Step 5:** Commit: `Encode camera images with a frozen DINOv3`.
 - [ ] **Step 6:** Show Oscar the scene: `watch` with the packing scene, rooms and the arms moving.
-- [ ] **Step 7:** Update kirby's checkouts, then queue the bench there with 512, 1,024 and 2,048 robots as three plain `tsp` jobs. At 2,048 it needs most of the card, so no training may be frozen in memory. **Stop: Oscar chooses the number.** Above 512 needs a yes for more than 13 GB.
+- [ ] **Step 7:** Update kirby's checkouts, then queue the bench there with 512, 1,024, 2,048 and 4,096 robots as plain `tsp` jobs, with the card to itself. The supervising session chooses the number from images/s, memory and learning steps per night.
 
 ### Task 5: Commands and whole states
 
@@ -183,7 +194,7 @@ How a grasp is made: the robot stands upright and its arms go to a random reacha
 - [ ] **Step 1: Failing tests** with `--count 64`: every kept grasp, restored, still holds after 2 s without action; both hands occur, each in at least 30 %; no box starts inside a finger, the table or the crate; `over_crate` has `way_in` < 0.15 m.
 - [ ] **Step 2–4:** Fail, implement, pass. Report the share of tries that is kept.
 - [ ] **Step 5:** Commit: `Make a library of grasps that hold`.
-- [ ] **Step 6: Stop.** Send Oscar the film: 32 random grasps, shaken.
+- [ ] **Step 6: Stop.** The film goes to the supervising session: 32 random grasps, shaken.
 
 ### Task 7: Which start is used
 
@@ -216,7 +227,7 @@ How a grasp is made: the robot stands upright and its arms go to a random reacha
 - [ ] **Step 5:** Commit: `Add the packing task with the true state`.
 - [ ] **Step 6:** Laptop, 10 minutes, 1,024 robots: rewards rise, no NaN, no reset storms. Look at the policy in the viewer.
 - [ ] **Step 7:** Queue it on kirby as a plain `tsp` command with `timeout 4h`.
-- [ ] **Step 8: Stop.** Report success over 1,000 real starts with its uncertainty, by crate height, box size and distance, and a film of successes and failures. Under 90 %: say which stage fails, and change the task only after talking to Oscar.
+- [ ] **Step 8: Stop.** Report to the supervising session success over 1,000 real starts with its uncertainty, by crate height, box size and distance, and a film of successes and failures. Under 90 %: say which stage fails, and what would change it.
 
 ## Not in this part
 
