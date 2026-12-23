@@ -246,8 +246,8 @@ def sheet(height: float, design: Design) -> Sheet:
 
 def crate_mesh(height: float, design: Design) -> Mesh:
   """The surface that is seen. It is closed, so that it has an inside and an outside."""
-  if not 0.1 <= height <= 0.42:
-    raise ValueError(f"a euro box is 0.1 to 0.42 m high, not {height}")
+  if not 0.12 <= height <= 0.42:
+    raise ValueError(f"a euro box is 0.12 to 0.42 m high, not {height}")
   holes = handle_holes(height, design)
   around, up, out, flat_around, flat_up = outside(height, design)
   parts, surface = sheet(height, design), _Surface()
@@ -321,7 +321,7 @@ def crate_mesh(height: float, design: Design) -> Mesh:
   return surface.mesh()
 
 
-LABEL = (0.09, 0.052)
+LABEL = (0.09, 0.048)
 """Width and height, metres (p)."""
 _PAPER = 0.0002
 
@@ -330,9 +330,9 @@ def label_mesh(height: float, design: Design) -> Mesh:
   """A sticker on the side that faces -x, near its right end, as thick as paper."""
   raised = ribs(height, design)
   if design == "ribbed":
-    u, z = 0.093, max(height - 0.12, 0.052)  # (p)
+    u, z = 0.093, max(height - 0.12, 0.04)  # (p)
   else:
-    u, z = -0.07, min(0.085, height / 2 - 0.012)  # (p), on the raised place
+    u, z = -0.07, min(0.085, height / 2 - 0.013)  # (p), on the raised place
   corners = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) / 2 * LABEL
   s, up = MIDDLES[2] + u + corners[:, 0], z + corners[:, 1]
   wall = relief(raised, s, up).max() - _SLOPE * (height - up)

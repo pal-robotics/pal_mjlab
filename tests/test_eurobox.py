@@ -1,6 +1,7 @@
 """The blue euro box: its measurements, its open handles, and what happens inside it."""
 
 from functools import cache
+from itertools import product
 from unittest.mock import patch
 
 import mujoco
@@ -153,12 +154,13 @@ def test_flat_parts_look_flat(design):
 
 
 @every_crate
-def test_label_lies_on_the_wall(design):
+@pytest.mark.parametrize("height", (*HEIGHTS, 0.15, 0.24, 0.42))
+def test_label_lies_flat_on_the_wall(design, height):
   """It stands out from the plastic by less than a millimetre, and faces -x."""
-  model, data = _model(0.24, design)
+  model, data = _model(height, design)
   at = data.geom("label").xpos
   assert at[0] < -0.28
-  for up, aside in ((0, 0), (0.015, 0.03), (-0.015, -0.03)):
+  for up, aside in product(np.linspace(-0.023, 0.023, 9), (-0.044, 0, 0.044)):
     start = np.array([-1.0, at[1] + aside, at[2] + up])
     with_label = _hit(model, data, start, (1, 0, 0), 2)
     model.geom("label").group = 5
@@ -177,6 +179,17 @@ def test_plastic_gets_paler_and_rougher_with_wear():
   # The same crate every time, and a flat normal map on average.
   assert (plastic(0.24, "ribbed", WEARS[0])["colour_0"] == new["colour_0"]).all()
   np.testing.assert_allclose(old["normal"].mean((0, 1)), (128, 128, 254), atol=2)
+
+
+def test_handles_are_not_painted_like_the_underside():
+  parts = sheet(0.24, "panelled")
+  arrives = plastic(0.24, "panelled", 0.3)["orm"][..., 0] / 255
+  texel = np.array(arrives.shape[::-1]) / parts.size
+  x, y = (np.array(parts.handles) * texel).astype(int)
+  assert arrives[y : y + int(0.06 * texel[1]), x : x + int(0.3 * texel[0])].min() > 0.9
+  x, y = (np.array(parts.underside) * texel).astype(int)
+  below = arrives[y : y + int(0.3 * texel[1]), x : x + int(0.5 * texel[0])]
+  assert below.min() < 0.5 < 0.9 < below.max()
 
 
 def test_every_blue_and_wear_is_a_material():

@@ -149,7 +149,8 @@ def _crate_maps(height: float, design: Design) -> tuple[np.ndarray, ...]:
   x = across - parts.underside[0] - LENGTH / 2
   y = up[rows] - parts.floor[1] - WIDTH / 2
   lattice = [np.abs((x + way * y) / 0.028 % 1 - 0.5) < 0.05 for way in (-1, 1)]
-  open_sky[rows] = np.where(floor, sky, np.where(lattice[0] | lattice[1], 1, 0.35))
+  pocket = (across < parts.handles[0]) & ~lattice[0] & ~lattice[1]
+  open_sky[rows] = np.where(floor, sky, np.where(pocket, 0.35, 1))
   proud[rows] = 0.8
 
   rows = (up[:, 0] > parts.rim[1]) & (up[:, 0] < parts.rim[1] + 0.02)
