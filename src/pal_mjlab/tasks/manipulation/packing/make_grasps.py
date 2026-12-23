@@ -3,16 +3,17 @@
 python -m pal_mjlab.tasks.manipulation.packing.make_grasps --out grasps.pt --film grasps.mp4
 
 The robot stands upright with an arm somewhere in front of it. A box appears between the
-open fingers in a random turn, the gripper closes, and the arm shakes. A grasp that holds
-is a start of the kind `in_hand` in a random scene around it. With the crate put under the
-hand it is one of the kind `over_crate`, and once the hand lets go, of the kind `inside`.
+open fingers in a random turn, the gripper closes, and the arm shakes. A grasp that holds,
+and for 2 s more, is a start of the kind `in_hand` in a random scene around it. With the
+crate put under the hand it is one of the kind `over_crate`, and once the hand lets go, of
+the kind `inside`.
 """
 
 from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -162,16 +163,14 @@ class GraspMaker:
     env.sim.model.body_gravcomp[:, body] = 0.0
     self._wait(20, grippers=-1.0, side=side)
 
-    before = self._in_hand(side)
-    slip = torch.zeros(env.num_envs, device=env.device)
-    for action in self.shaking(side):
-      env.step(action)
-      slip = torch.maximum(slip, (self._in_hand(side) - before).norm(dim=1))
-    self._wait(15)
-    slip = torch.maximum(slip, (self._in_hand(side) - before).norm(dim=1))
+    rest = [hold_still(self.env)] * 15
+    slip = self._slip(side, (*self.shaking(side), *rest))
     holds = free & (slip < _LARGEST_SLIP) & self._stands() & ~self._touches()
     holds &= self._holds_with(side)
-    return StartStates.capture(env, everyone, KINDS.index("in_hand")), holds
+    grasps = StartStates.capture(env, everyone, KINDS.index("in_hand"))
+    # A box at the very tips of the fingers may still be squeezed out later on.
+    slip = self._slip(side, [hold_still(self.env)] * round(2 / env.step_dt))
+    return grasps, holds & (slip < _LARGEST_SLIP)
 
   def surround(
     self, grasps: StartStates, over_crate: bool
@@ -373,6 +372,15 @@ class GraspMaker:
 
   def hand(self, side: torch.Tensor) -> torch.Tensor:
     return self.robot.data.body_link_pose_w[:, self.hands][self.everyone, side]
+
+  def _slip(self, side: torch.Tensor, actions: Iterable[torch.Tensor]) -> torch.Tensor:
+    """How far the box gets from its place in the hand during these actions, in metres."""
+    before = self._in_hand(side)
+    slip = torch.zeros_like(before[:, 0])
+    for action in actions:
+      self.env.step(action)
+      slip = torch.maximum(slip, (self._in_hand(side) - before).norm(dim=1))
+    return slip
 
   def _in_hand(self, side: torch.Tensor) -> torch.Tensor:
     hand = self.hand(side)
