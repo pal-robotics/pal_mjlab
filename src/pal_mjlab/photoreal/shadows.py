@@ -22,7 +22,7 @@ _CASTING_GROUPS = (0, 3)
 """Objects, and the collision shapes of the robot: 7 times faster than its meshes."""
 _TILE = 4
 """Pixels in a square of this side share out the directions between them."""
-_RAYS = 2
+_RAYS = 4
 """Per pixel, into the half space over a surface."""
 _SLICES = 8
 """An image is done in this many parts, to save memory."""
