@@ -142,7 +142,7 @@ def _ribbed(height: float) -> list[Rib]:
     raised.append(Rib(corner - 0.012, corner + 0.012, FOOT, height, 0.0095))
     before, after = MIDDLES[side] + end, MIDDLES[(side + 1) % 4]
     after = after + AROUND * (side == 3) - beside_corners[(side + 1) % 2]
-    for up in FOOT + 0.028 * np.arange(1, 5):
+    for up in FOOT + 0.0255 * np.arange(1, 5):
       if up < second - 0.015:
         raised.append(Rib(before, after, up, up + thin))
   return raised
