@@ -33,9 +33,10 @@ _FRICTION = 0.3
 def eurobox_weight(height: float) -> float:
   """Kilograms, from the listed weights of three 600 x 400 mm boxes of one maker.
 
-  Mecalux gives none. Two other makers list 1.7 kg at 220 mm, with a flat base.
+  Mecalux gives none. Two other makers list 1.7 kg at 220 mm, with a flat base. Over 320 mm
+  the line goes on straight: others list 2.75 to 4.15 kg at 420 mm.
   """
-  return float(np.interp(height, [0.12, 0.22, 0.32], [1.404, 2.136, 2.51]))
+  return float(np.interp(height, [0.12, 0.22, 0.32, 0.42], [1.404, 2.136, 2.51, 2.88]))
 
 
 def eurobox_spec(
