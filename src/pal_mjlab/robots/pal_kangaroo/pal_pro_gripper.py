@@ -194,3 +194,11 @@ class GripperActuator(IdealPdActuator[GripperActuatorCfg]):
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)
     self._integral[slice(None) if env_ids is None else env_ids] = 0.0
+
+  def state(self, env_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+    """What the PID remembers. Without it, what is held slips until it has built up."""
+    return {"integral": self._integral[env_ids]}
+
+  def restore(self, env_ids: torch.Tensor, state: dict[str, torch.Tensor]) -> None:
+    """For after a reset, which mjlab does before the reset events."""
+    self._integral[env_ids] = state["integral"]
