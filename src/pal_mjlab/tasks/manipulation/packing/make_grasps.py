@@ -5,7 +5,9 @@ python -m pal_mjlab.tasks.manipulation.packing.make_grasps --out grasps.pt --fil
 The robot stands upright with an arm somewhere in front of it. For a start of the kind
 `at_box`, a box lies on the table between the open fingers, or up to 15 cm ahead of them. It
 is kept if the hand can go there, close and lift the box. The moment before it lifts is a
-start of the kind `in_hand`, with the box still resting on the table.
+start of the kind `in_hand`, with the box still resting on the table. On the way there
+from the real start, the open hand is still 10 to 25 cm from the box in `near_box`, and more
+in `far_from_box`.
 
 For the others, a box appears between the open fingers in a random turn, the gripper closes,
 and the arm shakes. A grasp that holds, and for 2 s more, is a start of the kind `in_hand`
@@ -48,7 +50,11 @@ from pal_mjlab.tasks.manipulation.mdp.actions import (
   UpperBodyActionCfg,
   hold_still,
 )
-from pal_mjlab.tasks.manipulation.packing.progress import inside, touched
+from pal_mjlab.tasks.manipulation.packing.progress import (
+  hand_distance,
+  inside,
+  touched,
+)
 from pal_mjlab.tasks.manipulation.packing.scene import (
   CRATE_ENTITIES,
   PackingRanges,
@@ -71,6 +77,8 @@ class MakeGraspsCfg:
   """The library, for `StartSampler`."""
   count: int = 20_000
   """States at the box, and in the hand. Of the other two kinds there are at most as many."""
+  add_way_to: Path | None = None
+  """Take the other kinds from this library, instead of making them."""
   scenes: int = 4
   """In how many random scenes each posture is put. To prove it takes most of the time."""
   film: Path | None = None
@@ -88,6 +96,8 @@ _PADS = (-0.01, 0.0, 0.01)
 """Metres to the side of the middle of a hand, across the pads of its fingers."""
 _DEPTH = (-0.028, -0.018)
 """Metres from the grasping frame to where the box begins, between the open fingers."""
+_NEAR = (0.10, 0.25)
+"""Metres from the box to the nearer hand, for the kind `near_box`."""
 _CLEAR = 0.02
 """Metres that table and crate stay under everything that is held over them."""
 _LARGEST_SLIP = 0.01
@@ -116,7 +126,9 @@ def make_grasps(
 ) -> tuple[StartStates, dict[str, float]]:
   """At most `count` states of each kind, with each posture in this many scenes, and which
   share of the tries to take a box from the table, and of those to hold one, worked."""
-  made: dict[str, list[StartStates]] = {kind: [] for kind in KINDS[1:5]}
+  made: dict[str, list[StartStates]] = {
+    kind: [] for kind in ("at_box", "in_hand", "over_crate", "inside")
+  }
   worked: dict[str, list[torch.Tensor]] = {"at_box": [], "in_hand": []}
 
   resting: list[StartStates] = []
@@ -154,6 +166,39 @@ def make_grasps(
   return StartStates.join(few), shares
 
 
+def add_way(maker: GraspMaker, library: StartStates, count: int) -> StartStates:
+  """The library with `count` states of each kind on the way from the real start to those
+  at the box, evenly over the distances. What it had of these kinds is replaced."""
+  numbers = [KINDS.index(kind) for kind in ("far_from_box", "near_box")]
+  library = library.take(~torch.isin(library.kind, library.kind.new_tensor(numbers)))
+  goals = (library.kind == KINDS.index("at_box")).nonzero()[:, 0]
+  made: dict[int, list[StartStates]] = {kind: [] for kind in numbers}
+  away: dict[int, list[torch.Tensor]] = {kind: [] for kind in numbers}
+  # Some distances come up less often than others, so there are more to choose from.
+  while min(sum(map(len, parts)) for parts in away.values()) < 1.25 * count:
+    chosen = torch.randint(len(goals), (len(maker.everyone),), device=goals.device)
+    for states, distance in maker.way_to(library.take(goals[chosen])):
+      for kind in numbers:
+        rows = (states.kind == kind).nonzero()[:, 0]
+        made[kind].append(states.take(rows))
+        away[kind].append(distance[rows])
+    print(*(f"{sum(map(len, away[k])):,} {KINDS[k]}" for k in numbers), flush=True)
+  way = [
+    StartStates.join(made[kind]).take(_evenly(torch.cat(away[kind]), count))
+    for kind in numbers
+  ]
+  return StartStates.join([*way, library])
+
+
+def _evenly(distances: torch.Tensor, count: int) -> torch.Tensor:
+  """Which `count` to take so that every centimetre has as many, as far as there are."""
+  centimetre = (100 * distances).long()
+  order = centimetre.argsort(stable=True)
+  first = torch.searchsorted(centimetre[order], centimetre[order])
+  rank = torch.arange(len(order), device=order.device) - first
+  return order[rank.argsort(stable=True)[:count]]
+
+
 class GraspMaker:
   """Makes as many grasps at a time as there are robots."""
 
@@ -176,6 +221,7 @@ class GraspMaker:
     self._sort_geoms()
     none = self.robot.data.default_joint_pos[:0], self.everyone[:0]
     self._postures = {"low": none, "any": none}
+    self._settled: dict[str, torch.Tensor] | None = None
 
   def grasp(self) -> tuple[StartStates, torch.Tensor]:
     """A grasp for every robot, far from table and crate, and whether it holds."""
@@ -226,6 +272,46 @@ class GraspMaker:
     good &= self.box.data.root_link_pos_w[:, 2] - place[:, 2] > 0.03
     good &= self._holds_with(side) & self._stands() & ~self._touches("grippers")
     return before, there, closed, good
+
+  def way_to(self, goals: StartStates) -> Iterator[tuple[StartStates, torch.Tensor]]:
+    """States on the way from the real start to these at the box, and how far the nearer
+    hand is from the box. Those that are not free or not in balance have the kind 0.
+
+    From the box the hand goes straight back along its fingers, so that they pass beside
+    the box, and from there to its place at the real start.
+    """
+    env, everyone, rest = self.env, self.everyone, self._rest()
+    start_at(env, everyone, goals, everyone)
+    away = self.box.data.root_link_pos_w[:, None] - self._all_hands()[..., :3]
+    distance, side = away.norm(dim=2).min(1)
+    goal = self.hand(side).clone()
+    out = matrix_from_quat(goal[:, 3:])[:, :, 0]
+    goal[:, :3] -= (_NEAR[1] - distance).clamp(min=0)[:, None] * out
+    self._drive(side, goal, 60)
+    back = StartStates.capture(env, everyone).values
+    for _ in range(4):
+      part = 0.3 + 1.7 * torch.rand(env.num_envs, device=env.device)
+      values = _between(goals.values, back, part.clamp(max=1))
+      values = _between(values, rest, (part - 1).clamp(min=0))
+      start_at(env, everyone, StartStates({**goals.values, **values}), everyone)
+      good = ~self._touches("table")
+      place = self.box.data.root_link_pos_w.clone()
+      self._wait(20)
+      good &= ~self._touches("table") & self._stands()
+      good &= (self.box.data.root_link_pos_w - place).norm(dim=1) < 0.002
+      distance = hand_distance(env)
+      near, far = KINDS.index("near_box"), KINDS.index("far_from_box")
+      kind = torch.where(distance < _NEAR[1], near, far)
+      kind = torch.where(good & (distance > _NEAR[0]), kind, 0)
+      yield StartStates.capture(env, everyone, kind), distance
+
+  def _rest(self) -> dict[str, torch.Tensor]:
+    """The real start once the robot stands still, a row for every robot."""
+    if self._settled is None:
+      self._stand(self.robot.data.default_joint_pos)
+      self._wait(40)
+      self._settled = StartStates.capture(self.env, self.everyone).values
+    return self._settled
 
   def surround(
     self,
@@ -563,7 +649,10 @@ class GraspMaker:
         yield action
 
   def hand(self, side: torch.Tensor) -> torch.Tensor:
-    return self.robot.data.body_link_pose_w[:, self.hands][self.everyone, side]
+    return self._all_hands()[self.everyone, side]
+
+  def _all_hands(self) -> torch.Tensor:
+    return self.robot.data.body_link_pose_w[:, self.hands]
 
   def _slip(self, side: torch.Tensor, actions: Iterable[torch.Tensor]) -> torch.Tensor:
     """How far the box gets from its place in the hand during these actions, in metres."""
@@ -642,6 +731,23 @@ class GraspMaker:
     touches = torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.env.device)
     touches[worlds] = True
     return touches
+
+
+def _between(
+  one: dict[str, torch.Tensor], other: dict[str, torch.Tensor], part: torch.Tensor
+) -> dict[str, torch.Tensor]:
+  """The robot and its commands, this part (n,) of the way from one state to the other.
+
+  If both stand in balance, so does, nearly, everything between them.
+  """
+  mixed = {}
+  for name, start in one.items():
+    if name.startswith(("robot/", "upper_body/")) and start.is_floating_point():
+      share = part.view(-1, *[1] * (start.dim() - 1))
+      mixed[name] = torch.lerp(start, other[name], share)
+  quat = mixed["robot/pose"][:, 3:7]
+  mixed["robot/pose"][:, 3:7] = quat / quat.norm(dim=1, keepdim=True)
+  return mixed
 
 
 def _along_fingers(
@@ -739,12 +845,17 @@ def main(cfg: MakeGraspsCfg) -> None:
   env = grasping_env(cfg.robots, cfg.device)
   env.reset(seed=cfg.seed)
   maker = GraspMaker(env)
-  library, shares = make_grasps(maker, cfg.count, cfg.scenes)
+  if cfg.add_way_to:
+    library = StartStates.load(cfg.add_way_to, cfg.device)
+  else:
+    library, shares = make_grasps(maker, cfg.count, cfg.scenes)
+    worked = ", ".join(f"{share:.0%} {kind}" for kind, share in shares.items())
+    print(f"Of the tries worked {worked}.")
+  library = add_way(maker, library, cfg.count)
   library.save(cfg.out)
-  counts = torch.bincount(library.kind, minlength=5)[1:5].tolist()
-  kinds = ", ".join(f"{n:,} {k}" for n, k in zip(counts, KINDS[1:5], strict=True))
-  worked = ", ".join(f"{share:.0%} {kind}" for kind, share in shares.items())
-  print(f"Of the tries worked {worked}. Saved in {cfg.out}: {kinds}")
+  counts = torch.bincount(library.kind, minlength=len(KINDS)).tolist()
+  kinds = ", ".join(f"{n:,} {k}" for n, k in zip(counts, KINDS, strict=True) if n)
+  print(f"Saved in {cfg.out}: {kinds}")
   if cfg.film:
     film_grasps(maker, library, cfg.film)
   env.close()

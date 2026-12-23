@@ -52,7 +52,7 @@ def test_works_before_there_are_own_moments() -> None:
   stored = torch.tensor([not kind.startswith("own") for kind in KINDS])
   shares = shares_of_kinds(_success(0.5), stored)
   assert shares[~stored].tolist() == [0.0] * 3
-  assert (shares[stored] > 0.1).all()
+  assert (shares[stored] > 0.05).all()
   assert shares.sum().item() == pytest.approx(1.0)
   only_real = torch.arange(len(KINDS)) == 0
   assert shares_of_kinds(_success(0.0), only_real).tolist() == [1.0] + [0.0] * (
@@ -133,7 +133,7 @@ def test_episodes_start_at_the_stored_states(env) -> None:
   assert (
     counts[FIRST_OWN:].sum() == 0
   )  # The robots did not live long enough to have moments.
-  assert (counts[:FIRST_OWN] > 0.05 * counts.sum()).all()
+  assert (counts[:FIRST_OWN] > 0.02 * counts.sum()).all()
 
 
 def test_moments_of_their_own_come_in_and_the_oldest_go(env) -> None:

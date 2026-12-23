@@ -20,11 +20,17 @@ from pal_mjlab.tasks.manipulation.mdp.actions import (
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing.make_grasps import (
   GraspMaker,
+  add_way,
   film_grasps,
   grasping_env,
   make_grasps,
 )
-from pal_mjlab.tasks.manipulation.packing.progress import inside, packed, way_in
+from pal_mjlab.tasks.manipulation.packing.progress import (
+  hand_distance,
+  inside,
+  packed,
+  way_in,
+)
 from pal_mjlab.tasks.manipulation.packing.starts import (
   KINDS,
   StartSampler,
@@ -58,7 +64,7 @@ def maker(env) -> GraspMaker:
 def library(maker) -> StartStates:
   states, shares = make_grasps(maker, COUNT, scenes=1)
   assert all(0.1 < share <= 1 for share in shares.values())
-  return states
+  return add_way(maker, states, COUNT)
 
 
 def _start_all(env, library: StartStates, kind: str) -> int:
@@ -137,6 +143,48 @@ def test_many_open_hands_still_have_to_arrive_at_the_box(env, library) -> None:
   assert near.max() < 0.20
 
 
+def _from_rest(env) -> torch.Tensor:
+  """The farthest that any joint of an arm is from its place at a real start, in rad."""
+  robot = env.scene["robot"]
+  arms = robot.find_joints("arm_.*")[0]
+  return (robot.data.joint_pos - robot.data.default_joint_pos)[:, arms].abs().amax(1)
+
+
+@pytest.mark.parametrize("kind", ["far_from_box", "near_box"])
+def test_on_the_way_the_hand_is_open_and_free(env, library, kind) -> None:
+  _start_all(env, library, kind)
+  place = env.scene["box"].data.root_link_pos_w.clone()
+  assert action_target(env, "grippers").min() > 0.0699
+  assert not (env.scene["box_in_hand"].data.found > 0).any()
+  _wait(env, 2.0)
+  assert (env.scene["box"].data.root_link_pos_w - place).norm(dim=1).max() < 0.003
+  assert env.scene["robot"].data.projected_gravity_b[:, 2].max() < -0.98
+
+
+def test_the_kinds_on_the_way_are_bands_of_distance(env, library) -> None:
+  """From the box to the nearer hand, each band evenly filled. At the box it is less."""
+  number = _start_all(env, library, "near_box")
+  near = hand_distance(env)[:number]
+  assert near.min() > 0.09 and near.max() < 0.26
+  parts = torch.histc(near, 3, 0.10, 0.25) / number
+  assert parts.min() > 0.15
+  number = _start_all(env, library, "far_from_box")
+  far = hand_distance(env)[:number]
+  assert far.min() > 0.24
+  assert (far < 0.40).float().mean() > 0.2 and (far > 0.50).float().mean() > 0.2
+  assert _from_rest(env).min() < 0.4
+
+
+def test_a_library_can_be_given_the_way_later(maker, library) -> None:
+  kinds = [KINDS.index(kind) for kind in ("far_from_box", "near_box")]
+  again = add_way(maker, library, 8)
+  counts = torch.bincount(again.kind, minlength=len(KINDS))
+  before = torch.bincount(library.kind, minlength=len(KINDS))
+  assert counts[kinds].tolist() == [8, 8]
+  others = [n for n in range(len(KINDS)) if n not in kinds]
+  assert torch.equal(counts[others], before[others])
+
+
 def _comes_along(env) -> torch.Tensor:
   """Raise the body with closed hands. Whether the box leaves the table with its hand."""
   action = hold_still(env)
@@ -189,7 +237,7 @@ def test_both_hands_occur(env, library) -> None:
   assert 0.3 <= touching[:, 0].float().mean() <= 0.7
 
 
-@pytest.mark.parametrize("kind", ["at_box", "in_hand", "over_crate", "inside"])
+@pytest.mark.parametrize("kind", KINDS[1 : KINDS.index("own_loose")])
 def test_no_box_starts_inside_something(env, library, kind) -> None:
   _start_all(env, library, kind)
   data = env.sim.data

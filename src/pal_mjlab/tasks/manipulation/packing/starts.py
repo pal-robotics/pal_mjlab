@@ -28,6 +28,8 @@ if TYPE_CHECKING:
 
 KINDS = (
   "real",
+  "far_from_box",
+  "near_box",
   "at_box",
   "in_hand",
   "over_crate",
