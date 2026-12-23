@@ -27,6 +27,8 @@ IN_VIEW_WEIGHT = 0.1
 HANDS = ("gripper_left_grasping_link", "gripper_right_grasping_link")
 _CLEAR = 0.08
 """Metres over the rim, where a box can pass."""
+_FULL_GRIP = 150.0
+"""Newtons. A closed gripper presses with about 130 on a box, and with up to 150."""
 _STANDS = math.cos(math.radians(20))
 _LIES = math.cos(math.radians(60))
 
@@ -107,6 +109,13 @@ def touched(env: ManagerBasedRlEnv) -> torch.Tensor:
   return (env.scene["box_in_hand"].data.found > 0).any(1)
 
 
+def grip(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Newtons with which the strongest finger presses on the box, over the last control
+  step."""
+  forces = env.scene["grip_on_box"].data.force_history  # (n, fingers, physics steps, 3)
+  return forces.norm(dim=-1).mean(-1).amax(1)
+
+
 def done(env: ManagerBasedRlEnv) -> torch.Tensor:
   return inside(env) & ~touched(env)
 
@@ -128,9 +137,21 @@ def bring(env: ManagerBasedRlEnv) -> torch.Tensor:
   return 1 - torch.tanh(way_in(env) / 0.5)
 
 
+def letting_go(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """0 to 1, for a box inside: 1 if no gripper touches it, and up to a half for a loose
+  grip.
+
+  Opening takes about 25 steps in a row until the box is free. If only the last one paid, a
+  policy that has learned to hold on would hardly ever find it. The other half is for
+  letting go altogether, or a hand that only touches the box would earn as much.
+  """
+  loose = 0.5 * (1 - grip(env) / _FULL_GRIP).clamp(0, 1)
+  return inside(env) * torch.where(touched(env), loose, 1.0)
+
+
 def packing_reward(env: ManagerBasedRlEnv) -> torch.Tensor:
   """0 to 4."""
-  return reach(env) * (1 + bring(env)) + 2 * done(env)
+  return reach(env) * (1 + bring(env)) + 2 * letting_go(env)
 
 
 def in_picture_now(env: ManagerBasedRlEnv) -> torch.Tensor:

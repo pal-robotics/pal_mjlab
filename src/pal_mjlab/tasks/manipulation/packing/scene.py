@@ -52,6 +52,11 @@ _HANDS_UP = {
 }
 
 _ARM_CONTACTS = ("table", *CRATE_ENTITIES)
+_FINGERS = tuple(
+  f"gripper_{side}_base_finger_{finger}_link"
+  for side in ("left", "right")
+  for finger in ("left", "right")
+)
 _AWAY = 30.0
 """Metres behind the robot, where the crates that are not in use hang in the air."""
 _TO_CRATE = 0.05
@@ -121,7 +126,8 @@ def _parked(number: int) -> tuple[float, float, float]:
 def packing_scene_cfg(num_envs: int, sensors: tuple[SensorCfg, ...] = ()) -> SceneCfg:
   """Robot, table, box and all four crates, of which `arrange` puts one on the table.
 
-  Contacts are in the sensors `box_in_hand`, (n, 2) for the left and the right gripper, and
+  Contacts are in the sensors `box_in_hand`, (n, 2) for the left and the right gripper,
+  `grip_on_box` with the force of each of their four fingers, and
   `arm_on_<table or crate>`, which `arm_force` sums up.
   """
   robot = get_kangaroo_moving_grippers_robot_cfg()
@@ -136,7 +142,16 @@ def packing_scene_cfg(num_envs: int, sensors: tuple[SensorCfg, ...] = ()) -> Sce
       primary=grippers,
       secondary=ContactMatch("body", "box", "box"),
       fields=("found",),
-    )
+    ),
+    # By finger, because the forces of two that hold it cancel out.
+    ContactSensorCfg(
+      name="grip_on_box",
+      primary=ContactMatch("subtree", _FINGERS, "robot"),
+      secondary=ContactMatch("body", "box", "box"),
+      fields=("force",),
+      reduce="netforce",
+      history_length=4,
+    ),
   ]
   for name in _ARM_CONTACTS:
     contacts.append(

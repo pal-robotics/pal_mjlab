@@ -12,6 +12,7 @@ from pal_mjlab.tasks.manipulation.mdp.actions import (
   hold_still,
 )
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
+from pal_mjlab.tasks.manipulation.packing.progress import grip, touched
 from pal_mjlab.tasks.manipulation.packing.scene import SCENE_FIELDS, PackingRanges
 from pal_mjlab.tasks.manipulation.packing.starts import (
   KINDS,
@@ -228,6 +229,32 @@ def _everything(env, robots: list[int]) -> dict[str, torch.Tensor]:
     **{name: getattr(data, name)[robots].clone() for name in ("qpos", "qvel")},
     **{k: v.clone() for k, v in StartStates.capture(env, everyone).values.items()},
   }
+
+
+def test_the_grip_falls_step_by_step_as_the_hand_opens(packing, held) -> None:
+  packing.reset()
+  start_at(
+    packing, _ids(packing, TAKERS), held[0], torch.arange(2, device=packing.device)
+  )
+  action = hold_still(packing)
+  for _ in range(5):
+    packing.step(action)
+  forces = [grip(packing)[TAKERS]]
+  assert (forces[0] > 90).all() and (forces[0] < 190).all()
+
+  action[:, -2] = 1.0
+  for _ in range(4):
+    for _ in range(4):
+      packing.step(action)
+    forces.append(grip(packing)[TAKERS])
+
+  assert touched(packing)[TAKERS].all()
+  assert (torch.stack(forces).diff(dim=0) < 0).all()
+  assert (forces[0] - forces[-1] > 60).all()
+  for _ in range(20):
+    packing.step(action)
+  # A box may still lean on the open hand, but nothing squeezes it.
+  assert (grip(packing) < 30).all()
 
 
 def test_restoring_some_leaves_the_others_alone(packing, held) -> None:

@@ -12,6 +12,7 @@ from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import progress
 from pal_mjlab.tasks.manipulation.packing.progress import (
   IN_VIEW_WEIGHT,
+  STAGES,
   box_lost,
   bring,
   crate_lost,
@@ -23,6 +24,7 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   packed,
   packing_reward,
   reach,
+  stages,
   touched,
   way_in,
 )
@@ -284,6 +286,47 @@ def test_letting_go_pays(env) -> None:
   assert (packing_reward(env) < free - 1).all()
 
 
+def _held_with(env, monkeypatch, newtons: float) -> torch.Tensor:
+  """The reward of a box inside that a gripper touches with this force."""
+  _put_in_crate(env, 0, 0, LYING)
+  _put_finger_in_box(env)
+  assert touched(env).all()
+  force = torch.full((NUM_ENVS,), newtons, device=env.device)
+  monkeypatch.setattr(progress, "grip", lambda _: force)
+  return packing_reward(env)
+
+
+def test_every_bit_of_loosening_pays(env, monkeypatch) -> None:
+  """A closed gripper presses with up to 150 N, and loses 5.3 N a step as it opens."""
+  forces = (190.0, 150.0, 144.7, 110.0, 70.0, 35.0, 5.3, 0.0)
+  rewards = torch.stack([_held_with(env, monkeypatch, force) for force in forces])
+  assert torch.allclose(rewards[:2], torch.full_like(rewards[:2], 2.0))
+  assert (rewards[1:].diff(dim=0) > 0.03).all()
+
+
+def test_a_hand_that_only_touches_is_not_worth_staying_for(env, monkeypatch) -> None:
+  """A quarter less than letting go, for as long as it lasts, and never done."""
+  staying = _held_with(env, monkeypatch, 0.0)
+  assert not done(env).any() and not stages(env)[:, STAGES.index("done")].any()
+  env.scene["robot"].write_root_link_pose_to_sim(
+    _pose(env, (-1.0, 0, 0.906)) + _origin(env)
+  )
+  _look(env)
+  assert done(env).all()
+  assert torch.allclose(packing_reward(env), torch.full_like(staying, 4.0))
+  assert (staying <= 3.0).all()
+
+
+def test_loosening_pays_only_inside(env, monkeypatch) -> None:
+  _put_finger_in_box(env)
+  rewards = []
+  for newtons in (150.0, 0.0):
+    force = torch.full((NUM_ENVS,), newtons, device=env.device)
+    monkeypatch.setattr(progress, "grip", lambda _, force=force: force)
+    rewards.append(packing_reward(env))
+  assert not inside(env).any() and torch.equal(*rewards)
+
+
 def test_later_stages_pay_more(env) -> None:
   rim = crate_height(env)
   waiting = packing_reward(env)
@@ -397,7 +440,7 @@ def test_failures(env) -> None:
 
 def test_everything_is_one_number_per_robot(env) -> None:
   names = ("inside", "way_in", "hand_distance", "touched", "reach", "bring", "done")
-  names += ("packing_reward", "in_view", "fallen", "box_lost")
+  names += ("packing_reward", "in_view", "fallen", "box_lost", "grip", "letting_go")
   for name in names:
     assert getattr(progress, name)(env).shape == (NUM_ENVS,), name
   assert len(CRATE_HEIGHTS) == NUM_ENVS
