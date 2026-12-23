@@ -27,11 +27,14 @@ from pal_mjlab.tasks.manipulation.eurobox.surface import (
 
 _BOX = mujoco.mjtGeom.mjGEOM_BOX
 _FRICTION = 0.3
-"""Of polypropylene on wood, cardboard and most else, by common tables: 0.25 to 0.35."""
+"""Of polypropylene on steel, by a maker of it. An estimate for wood and cardboard."""
 
 
 def eurobox_weight(height: float) -> float:
-  """Kilograms, from the listed weights of three plain 600 x 400 mm boxes of one maker."""
+  """Kilograms, from the listed weights of three 600 x 400 mm boxes of one maker.
+
+  Mecalux gives none. Two other makers list 1.7 kg at 220 mm, with a flat base.
+  """
   return float(np.interp(height, [0.12, 0.22, 0.32], [1.404, 2.136, 2.51]))
 
 
