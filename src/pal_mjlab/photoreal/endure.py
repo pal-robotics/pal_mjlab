@@ -12,6 +12,7 @@ import tyro
 import warp as wp
 from mjlab.envs import ManagerBasedRlEnv
 
+from pal_mjlab.photoreal.bench import arrays_mib, own_gpu_mib
 from pal_mjlab.photoreal.demo_env import demo_env_cfg
 from pal_mjlab.photoreal.room import NOWHERE
 
@@ -84,17 +85,13 @@ def endure(cfg: EndureCfg) -> bool:
     over = now - start > 60 * cfg.minutes
     if over or now - last > 60 * cfg.report_minutes:
       images, invalid, gaps = counts.numpy().tolist()
-      free, total = torch.cuda.mem_get_info(device)
-      used = wp.get_mempool_used_mem_current(device) + torch.cuda.memory_allocated(
-        device
-      )
-      used = round(used / 2**20)
+      used = arrays_mib(device)
       first = first or used
       line = {
         "minute": round((now - start) / 60, 1),
         "used_mib": used,
-        # With what the allocators hold in reserve, and what other programs use.
-        "gpu_mib": round((total - free) / 2**20),
+        # With what the allocators hold in reserve, and what the driver needs itself.
+        "gpu_mib": own_gpu_mib(),
         "images_per_s": round(images / (now - last)),
         "resets": resets,
         "most_resets_at_once": most,

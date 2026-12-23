@@ -1,6 +1,8 @@
 """How many images per second, and how much GPU memory they take."""
 
 import json
+import os
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,9 +43,26 @@ class BenchCfg:
   device: str = "cuda:0"
 
 
-def _gpu_mib(device: str) -> int:
-  free, total = torch.cuda.mem_get_info(device)
-  return round((total - free) / 2**20)
+def own_gpu_mib() -> int:
+  """GPU memory that this process takes, as the driver counts it.
+
+  The free memory of the card would also change with every other program on it.
+  """
+  query = ["nvidia-smi", "--query-compute-apps=pid,used_memory"]
+  table = subprocess.run(
+    [*query, "--format=csv,noheader,nounits"],
+    check=True,
+    capture_output=True,
+    text=True,
+  ).stdout
+  rows = [line.split(",") for line in table.splitlines()]
+  return sum(int(mib) for pid, mib in rows if int(pid) == os.getpid())
+
+
+def arrays_mib(device: str) -> int:
+  """The part of it that Warp's and PyTorch's arrays take."""
+  used = wp.get_mempool_used_mem_current(device) + torch.cuda.memory_allocated(device)
+  return round(used / 2**20)
 
 
 def _environments(count: int) -> list[np.ndarray]:
@@ -68,7 +87,7 @@ def bench(cfg: BenchCfg) -> dict:
   sim = Simulation(num_envs, sim_cfg, scene.compile(), device)
   scene.initialize(sim.mj_model, sim.model, sim.data)
   write_default_state(scene, sim)
-  before = _gpu_mib(device)
+  before, arrays = own_gpu_mib(), arrays_mib(device)
 
   pool = RoomPool(cfg.packs, cfg.environments, device) if cfg.packs else None
   if pool is None:
@@ -165,7 +184,8 @@ def bench(cfg: BenchCfg) -> dict:
     "room_images_per_s": round(drawn / behind) if pool else None,
     "camera_images_per_s": round(drawn / developed) if pool else None,
     "total_images_per_s": round(drawn / whole) if pool else None,
-    "gpu_mib": _gpu_mib(device) - before,
+    "gpu_mib": own_gpu_mib() - before,
+    "arrays_mib": arrays_mib(device) - arrays,
   }
 
 
