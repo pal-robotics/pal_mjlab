@@ -26,12 +26,17 @@ every_crate = pytest.mark.parametrize("design", DESIGNS)
 every_height = pytest.mark.parametrize("height", HEIGHTS)
 
 
-@cache
-def _model(height: float, design: str) -> tuple[mujoco.MjModel, mujoco.MjData]:
-  """A crate without its paint, which takes a second to make."""
+def unpainted():
+  """While it lasts, crates come without their textures, which take seconds to make."""
   kinds = ("normal", "orm", *(f"colour_{i}" for i in range(len(BLUES))))
   blank = {kind: np.zeros((4, 4, 3), np.uint8) for kind in kinds}
-  with patch("pal_mjlab.tasks.manipulation.eurobox.spec.plastic", return_value=blank):
+  name = "pal_mjlab.tasks.manipulation.eurobox.spec.plastic"
+  return patch(name, return_value=blank)
+
+
+@cache
+def _model(height: float, design: str) -> tuple[mujoco.MjModel, mujoco.MjData]:
+  with unpainted():
     model = eurobox_spec(height, design).compile()
   data = mujoco.MjData(model)
   mujoco.mj_forward(model, data)
