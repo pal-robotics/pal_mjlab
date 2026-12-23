@@ -163,7 +163,7 @@ def test_only_what_is_near_white_is_restored():
 - [ ] **Step 2: One pool for several cameras** (put off until there is a second camera)**.** Today every sensor loads its own 4.2 GB. Sensors of one scene with the same packs and `num_spots` share one `RoomPool`, found through the scene, and one choice of spot and yaw per environment. Test: a second camera adds less than 100 MB at 16 environments, and both see the same wall in the same place.
 - [x] **Step 3:** `endure.py --minutes 30`: random resets, swaps and robot poses at 512 environments. Pass: GPU memory constant within 50 MB after the first minute; no invalid value; no pixel without room or robot.
 - [ ] **Step 4:** Settle `raywarp==0.4.0` as an optional extra named `photoreal` in supermimic, **after Oscar's yes**, so that `PYTHONPATH` is no longer needed.
-- [ ] **Step 5:** Queue `bench.py` on kirby at 512 environments, **after Oscar's yes to push**. Report images/s and memory next to part 1's.
+- [x] **Step 5:** Queue `bench.py` on kirby at 512 environments, **after Oscar's yes to push**. Report images/s and memory next to part 1's.
 - [x] **Step 6: Commit** "Run the photoreal camera for half an hour".
 
 ### Task 8: Real or simulated?
