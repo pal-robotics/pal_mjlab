@@ -1,0 +1,182 @@
+"""An action that moves the upper body of a robot that a whole-body controller balances."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import torch
+from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
+from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse, yaw_quat
+
+from pal_mjlab.tasks.manipulation.mdp.controller import WholeBodyController
+from pal_mjlab.tasks.tracking.mdp.actions import RampedJointPositionActionCfg
+
+if TYPE_CHECKING:
+  from mjlab.envs import ManagerBasedRlEnv
+
+_UPPER_BODY_HEAD = (
+  "base_projected_gravity",
+  "base_ang_vel",
+  "joint_pos",
+  "joint_vel",
+  "actions",
+  "motion_goal",
+  "velocity_command",
+  "base_height_command",
+)
+"""What supermimic's upper-body heads observe, in this order."""
+
+
+@dataclass(kw_only=True)
+class UpperBodyActionCfg(ActionTermCfg):
+  """The action moves the targets of the waist's and the arms' joints and of the base's
+  height, each from -1 to 1 of its greatest speed. With zeros the robot stands still.
+
+  The controller finds the legs. It keeps the feet where they are: it does not walk.
+  """
+
+  entity_name: str = "robot"
+  controller: str = "wbc_v2009"
+  """An upper-body head of supermimic: its name in pal_kangaroo_policies, or its folder."""
+  joint_speed: float = 2.0
+  """rad/s. This and the next two are the greatest in the controller's own motions."""
+  height_speed: float = 0.15
+  """m/s."""
+  heights: tuple[float, float] = (0.61, 0.95)
+  """Metres from the ground to the base."""
+  stand_height: float = 0.906
+  """Metres. The target after a reset, when the joints' are where the joints are."""
+
+  def build(self, env: ManagerBasedRlEnv) -> UpperBodyAction:
+    return UpperBodyAction(self, env)
+
+
+class UpperBodyAction(ActionTerm):
+  cfg: UpperBodyActionCfg
+
+  def __init__(self, cfg: UpperBodyActionCfg, env: ManagerBasedRlEnv) -> None:
+    super().__init__(cfg, env)
+    self.controller = WholeBodyController(cfg.controller).to(self.device)
+    self._check_robot()
+    names = self.controller.joint_names
+    self._joints = RampedJointPositionActionCfg(
+      entity_name=cfg.entity_name,
+      actuator_names=names,
+      preserve_order=True,
+      scale=self.controller.action_scale,
+      offset=self.controller.action_offset,
+      use_default_offset=False,
+      target_ramp=self.controller.target_ramp,
+    ).build(env)
+    default = self.controller.default_joint_pos
+    self._default = torch.tensor([default[name] for name in names], device=self.device)
+
+    self.joint_names = self.controller.goal_joint_names
+    """The joints that the action moves, in its order. The base's height is the last."""
+    self._upper = self._entity.find_joints(self.joint_names, preserve_order=True)[0]
+    count = len(self.joint_names)
+    speeds = [cfg.joint_speed] * count + [cfg.height_speed]
+    self.max_step = torch.tensor(speeds, device=self.device) * env.step_dt
+    """How far an action of 1 moves each target, in rad and m."""
+    self.target = torch.zeros((self.num_envs, count + 1), device=self.device)
+    """Where the joints and the base's height are to be, (num_envs, action_dim)."""
+    joints = self._entity.data.soft_joint_pos_limits[:, self._upper]
+    height = torch.tensor(cfg.heights, device=self.device).expand(self.num_envs, 1, 2)
+    self._limits = torch.cat([joints, height], 1)
+    self._raw_action = torch.zeros_like(self.target)
+    self._facing = torch.zeros((self.num_envs, 2, 3), device=self.device)
+
+  @property
+  def action_dim(self) -> int:
+    return len(self.joint_names) + 1
+
+  @property
+  def raw_action(self) -> torch.Tensor:
+    return self._raw_action
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    ids = slice(None) if env_ids is None else env_ids
+    self._joints.reset(env_ids)
+    self._raw_action[ids] = 0.0
+    self._start(ids)
+
+  def process_actions(self, actions: torch.Tensor) -> None:
+    self._raw_action[:] = actions
+    # A target that starts beyond a limit may stay there or come back.
+    low = torch.minimum(self._limits[..., 0], self.target)
+    high = torch.maximum(self._limits[..., 1], self.target)
+    moved = self.target + actions.clamp(-1, 1) * self.max_step
+    moved = torch.clamp(moved, low, high)
+    observation = self.observe((moved - self.target) / self._env.step_dt)
+    self.target = moved
+    self._joints.process_actions(self.controller(observation))
+
+  def apply_actions(self) -> None:
+    self._joints.apply_actions()
+
+  def observe(self, velocity: torch.Tensor) -> torch.Tensor:
+    """What the controller is told when the targets are to move at `velocity`."""
+    data, ids = self._entity.data, self._joints.target_ids
+    ahead = [
+      self.target + frame * self.controller.goal_dt * velocity
+      for frame in range(self.controller.goal_frames)
+    ]
+    # The first two columns of the rotation to where it is to face, seen from the base.
+    rotation = [
+      quat_apply_inverse(data.root_link_quat_w, axis) for axis in self._facing.unbind(1)
+    ]
+    goal = [
+      part for target in ahead for part in (target[:, :-1], velocity[:, :-1], *rotation)
+    ]
+    return torch.cat(
+      [
+        data.projected_gravity_b,
+        data.root_link_ang_vel_b,
+        data.joint_pos_biased[:, ids] - self._default,
+        data.joint_vel[:, ids],
+        self._joints.raw_action,
+        *goal,
+        torch.zeros((self.num_envs, 3), device=self.device),  # it does not walk
+        self.target[:, -1:],
+      ],
+      1,
+    )
+
+  def _start(self, ids: torch.Tensor | slice) -> None:
+    """Hold the pose and the heading that the robot has."""
+    data = self._entity.data
+    self.target[ids, :-1] = data.joint_pos[ids][:, self._upper]
+    self.target[ids, -1] = self.cfg.stand_height
+    # Not `root_link_quat_w`, which at a reset is still that of before.
+    heading = yaw_quat(data.data.qpos[ids][:, data.indexing.free_joint_q_adr[3:7]])
+    for number, axis in enumerate(torch.eye(3, device=self.device)[:2]):
+      self._facing[ids, number] = quat_apply(heading, axis.expand(len(heading), 3))
+
+  def _check_robot(self) -> None:
+    controller, name = self.controller, self.controller.name
+    if controller.observation_names != _UPPER_BODY_HEAD:
+      raise ValueError(
+        f"{name} is not an upper-body head: it observes "
+        f"{', '.join(controller.observation_names)}, and those observe "
+        f"{', '.join(_UPPER_BODY_HEAD)}"
+      )
+    step = self._env.step_dt
+    if abs(step - controller.control_dt) > 1e-6:
+      raise ValueError(
+        f"{name} acts every {controller.control_dt} s, not every {step} s"
+      )
+    gains = {
+      joint: (actuator.cfg.stiffness, actuator.cfg.damping)
+      for actuator in self._entity.actuators
+      for joint in actuator.target_names
+    }
+    for joint in controller.joint_names:
+      wanted = (controller.stiffness[joint], controller.damping[joint])
+      if joint not in gains or not torch.allclose(
+        torch.tensor(gains[joint]), torch.tensor(wanted), rtol=1e-3
+      ):
+        raise ValueError(
+          f"{name} needs {joint} with stiffness and damping {wanted}, "
+          f"but the robot has {gains.get(joint)}"
+        )
