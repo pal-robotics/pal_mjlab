@@ -1,4 +1,5 @@
-"""An action that moves the upper body of a robot that a whole-body controller balances."""
+"""Actions that move the upper body of a robot that a whole-body controller balances, and
+its grippers."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import torch
 from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
 from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse, yaw_quat
 
+from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import GRIPPER_STROKE
 from pal_mjlab.tasks.manipulation.mdp.controller import WholeBodyController
 from pal_mjlab.tasks.tracking.mdp.actions import RampedJointPositionActionCfg
 
@@ -189,3 +191,62 @@ class UpperBodyAction(ActionTerm):
           f"{name} needs {joint} with stiffness and damping {wanted}, "
           f"but the robot has {gains.get(joint)}"
         )
+
+
+@dataclass(kw_only=True)
+class GripperActionCfg(ActionTermCfg):
+  """The action names the opening that is wanted of the left and the right gripper, from
+  -1, closed, to 1, open. Their targets go there at a limited speed. They start open.
+
+  With a speed as the command, closing on a box took ten steps in the same direction. A
+  policy that tries things at random hardly ever does that.
+  """
+
+  entity_name: str = "robot"
+  speed: float = 0.14
+  """m/s. From open to closed in half a second."""
+
+  def build(self, env: ManagerBasedRlEnv) -> GripperAction:
+    return GripperAction(self, env)
+
+
+class GripperAction(ActionTerm):
+  cfg: GripperActionCfg
+  joint_names = ("gripper_left_finger_joint", "gripper_right_finger_joint")
+
+  def __init__(self, cfg: GripperActionCfg, env: ManagerBasedRlEnv) -> None:
+    super().__init__(cfg, env)
+    self._fingers = self._entity.find_joints(self.joint_names, preserve_order=True)[0]
+    self.max_step = torch.full((2,), cfg.speed * env.step_dt, device=self.device)
+    """How far a target moves in one step at most, in m."""
+    self.target = torch.full((self.num_envs, 2), GRIPPER_STROKE, device=self.device)
+    """How far the grippers are to be open, in m."""
+    self._raw_action = torch.zeros_like(self.target)
+
+  @property
+  def action_dim(self) -> int:
+    return len(self.joint_names)
+
+  @property
+  def raw_action(self) -> torch.Tensor:
+    return self._raw_action
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    ids = slice(None) if env_ids is None else env_ids
+    self._raw_action[ids] = 0.0
+    self.target[ids] = GRIPPER_STROKE
+
+  def process_actions(self, actions: torch.Tensor) -> None:
+    self._raw_action[:] = actions
+    wanted = (actions.clamp(-1, 1) + 1) / 2 * GRIPPER_STROKE
+    self.target += (wanted - self.target).clamp(-self.max_step, self.max_step)
+
+  def apply_actions(self) -> None:
+    self._entity.set_joint_position_target(self.target, joint_ids=self._fingers)
+
+
+def action_target(env: ManagerBasedRlEnv, action_name: str) -> torch.Tensor:
+  """Observation: where this action told the joints to go."""
+  term = env.action_manager.get_term(action_name)
+  assert isinstance(term, UpperBodyAction | GripperAction)
+  return term.target
