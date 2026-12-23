@@ -1,0 +1,137 @@
+"""How far the box is on its way into the crate, what that is worth, and when it is over."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import torch
+from mjlab.managers.termination_manager import TerminationTermCfg
+from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse
+
+from pal_mjlab.photoreal.camera_mount import TORSO_D435I
+from pal_mjlab.tasks.manipulation.eurobox.shape import FLOOR, INNER_LENGTH, INNER_WIDTH
+from pal_mjlab.tasks.manipulation.packing.scene import (
+  crate_height,
+  crate_pose,
+  in_picture,
+)
+
+if TYPE_CHECKING:
+  from mjlab.envs import ManagerBasedRlEnv
+
+IN_VIEW_WEIGHT = 0.1
+"""Less than what any later stage adds, so that looking never beats going on."""
+
+_HANDS = ("gripper_left_grasping_link", "gripper_right_grasping_link")
+_CLEAR = 0.08
+"""Metres over the rim, where a box can pass."""
+
+
+def _in_crate(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(n, 3) the box's centre in the axes of the crate, from the middle of its underside."""
+  crate = crate_pose(env)
+  way = env.scene["box"].data.root_link_pos_w - crate[:, :3]
+  return quat_apply_inverse(crate[:, 3:], way)
+
+
+def _beside_opening(place: torch.Tensor) -> torch.Tensor:
+  """Metres from the crate's opening, seen from above. 0 over it."""
+  half = place.new_tensor([INNER_LENGTH / 2, INNER_WIDTH / 2])
+  return (place[:, :2].abs() - half).clamp(min=0).norm(dim=1)
+
+
+def inside(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Between the walls, over the floor, and a quarter of its height under the rim."""
+  place, half = _in_crate(env), env.extras["packing"]["box_half"]
+  box = matrix_from_quat(env.scene["box"].data.root_link_quat_w)
+  up = matrix_from_quat(crate_pose(env)[:, 3:])[:, :, 2:]
+  half_height = ((box.mT @ up).squeeze(-1).abs() * half).sum(1)
+  under_rim = place[:, 2] <= crate_height(env) - half_height / 2
+  return (_beside_opening(place) == 0) & (place[:, 2] > FLOOR) & under_rim
+
+
+def way_in(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Metres left on the shortest way over the rim: up, across and down to it."""
+  place, rim = _in_crate(env), crate_height(env)
+  up, beside, clear = place[:, 2], _beside_opening(place), rim + _CLEAR
+  around = (clear - up).clamp(min=0) + beside + torch.maximum(up, clear) - rim
+  return torch.where(beside > 0, around, (up - rim).clamp(min=0))
+
+
+def hand_distance(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Metres from the box's centre to the nearer hand."""
+  robot = env.scene["robot"]
+  hands = robot.data.body_link_pos_w[:, robot.find_bodies(_HANDS)[0]]
+  return (hands - env.scene["box"].data.root_link_pos_w[:, None]).norm(dim=2).amin(1)
+
+
+def touched(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Whether a gripper touches the box."""
+  return (env.scene["box_in_hand"].data.found > 0).any(1)
+
+
+def done(env: ManagerBasedRlEnv) -> torch.Tensor:
+  return inside(env) & ~touched(env)
+
+
+def reach(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """0 to 1. It stays at 1 once the box is inside, so that letting go costs nothing."""
+  return torch.where(inside(env), 1.0, 1 - torch.tanh(hand_distance(env) / 0.2))
+
+
+def bring(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """0 to 1. Unlike a bell it still grows 60 cm away, where the box is first lifted."""
+  return 1 - torch.tanh(way_in(env) / 0.5)
+
+
+def packing_reward(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """0 to 4."""
+  return reach(env) * (1 + bring(env)) + 2 * done(env)
+
+
+def in_view(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """1 if the box is inside or its centre is in the camera's picture, else 0.
+
+  There need not be a camera, and what covers the box does not count.
+  """
+  robot = env.scene["robot"]
+  torso = robot.find_bodies(TORSO_D435I.body.removeprefix("robot/"))[0][0]
+  quat, pos = (
+    robot.data.body_link_quat_w[:, torso],
+    robot.data.body_link_pos_w[:, torso],
+  )
+  seen = in_picture(env.scene["box"].data.root_link_pos_w, quat, pos)
+  return (seen | inside(env)).float()
+
+
+def fallen(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Tilted by more than 60 degrees, or the base under 0.5 m."""
+  data = env.scene["robot"].data
+  height = (data.root_link_pos_w - env.scene.env_origins)[:, 2]
+  return (data.projected_gravity_b[:, 2] > -0.5) | (height < 0.5)
+
+
+def box_lost(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """More than 10 cm under the table's top."""
+  height = (env.scene["box"].data.root_link_pos_w - env.scene.env_origins)[:, 2]
+  return height < env.extras["packing"]["table_height"] - 0.1
+
+
+class packed:
+  """The box is done for a second without a break.
+
+  To be used with `time_out=True`: the reward to come still counts then. As a plain ending
+  it would teach the policy not to finish.
+  """
+
+  def __init__(self, cfg: TerminationTermCfg, env: ManagerBasedRlEnv) -> None:
+    del cfg
+    self._needed = round(1 / env.step_dt)
+    self._steps = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+
+  def __call__(self, env: ManagerBasedRlEnv) -> torch.Tensor:
+    self._steps = torch.where(done(env), self._steps + 1, 0)
+    return self._steps >= self._needed
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    self._steps[slice(None) if env_ids is None else env_ids] = 0

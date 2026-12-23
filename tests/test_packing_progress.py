@@ -1,0 +1,320 @@
+"""How far a box is on its way into the crate, on boxes that are put there by hand."""
+
+import pytest
+import torch
+from mjlab.managers.termination_manager import TerminationTermCfg
+from mjlab.utils.lab_api.math import quat_apply, quat_from_euler_xyz, quat_mul
+from packing_env import make_packing_env
+from pal_mjlab.tasks.manipulation.eurobox.shape import FLOOR, INNER_LENGTH, INNER_WIDTH
+from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
+from pal_mjlab.tasks.manipulation.packing import progress
+from pal_mjlab.tasks.manipulation.packing.progress import (
+  IN_VIEW_WEIGHT,
+  box_lost,
+  bring,
+  done,
+  fallen,
+  hand_distance,
+  in_view,
+  inside,
+  packed,
+  packing_reward,
+  reach,
+  touched,
+  way_in,
+)
+from pal_mjlab.tasks.manipulation.packing.scene import (
+  CRATE_HEIGHTS,
+  PackingRanges,
+  build,
+  crate_height,
+  crate_pose,
+)
+
+pytestmark = pytest.mark.skipif(
+  not STORED_CONTROLLERS.is_dir(), reason="needs pal_kangaroo_policies"
+)
+
+NUM_ENVS = 4
+TABLE = 0.75
+HALF_BOX = 0.025
+"""Of the box's height, as it lies."""
+
+
+@pytest.fixture(scope="module")
+def world():
+  """Four robots with the four crates, one each, on the same table."""
+  ranges = PackingRanges(
+    table_height=(TABLE, TABLE),
+    box_short=(2 * HALF_BOX, 2 * HALF_BOX),
+    box_long=(0.1, 0.1),
+  )
+  env = make_packing_env(NUM_ENVS, ranges)
+  yield env
+  env.close()
+
+
+@pytest.fixture
+def env(world):
+  world.reset(seed=0)
+  layout = {name: value.clone() for name, value in world.extras["packing"].items()}
+  layout["crate"] = torch.arange(NUM_ENVS, device=world.device)
+  box = _pose(world, (0.3, 0.5, TABLE + HALF_BOX))
+  build(world, layout["crate"], layout, box, _pose(world, (0.6, 0.0, TABLE)))
+  _look(world)
+  return world
+
+
+def _pose(env, place, turn: float = 0.0) -> torch.Tensor:
+  """(n, 7) from the robot's origin. `place` is one for all or (n, 3)."""
+  place = torch.as_tensor(place, device=env.device, dtype=torch.float32)
+  angles = torch.tensor([[0.0], [0.0], [turn]], device=env.device)
+  quat = quat_from_euler_xyz(*angles)
+  return torch.cat([place.expand(NUM_ENVS, 3), quat.expand(NUM_ENVS, 4)], 1)
+
+
+def _look(env) -> None:
+  env.sim.forward()
+  env.scene.update(0.0)
+
+
+def _put(env, name: str, pose: torch.Tensor) -> None:
+  pose = pose.clone()
+  pose[:, :3] += env.scene.env_origins
+  env.scene[name].write_root_link_pose_to_sim(pose)
+  _look(env)
+
+
+def _put_in_crate(env, x: float, y: float, z: torch.Tensor | float) -> None:
+  """Put the box's centre at a place in the crate's own axes."""
+  crate = crate_pose(env)
+  place = torch.zeros((NUM_ENVS, 3), device=env.device)
+  place[:, 0], place[:, 1], place[:, 2] = x, y, z
+  pose = torch.cat([crate[:, :3] + quat_apply(crate[:, 3:], place), crate[:, 3:]], 1)
+  env.scene["box"].write_root_link_pose_to_sim(pose)
+  _look(env)
+
+
+def _put_hand_on_box(env, side: str = "left", away: float = 0.0) -> None:
+  """Move the whole robot, so that its hand is where the box is."""
+  robot = env.scene["robot"]
+  hand = robot.find_bodies(f"gripper_{side}_grasping_link")[0][0]
+  way = env.scene["box"].data.root_link_pos_w - robot.data.body_link_pos_w[:, hand]
+  pose = robot.data.root_link_pose_w.clone()
+  pose[:, :3] += way
+  pose[:, 2] += away
+  robot.write_root_link_pose_to_sim(pose)
+  _look(env)
+
+
+def _put_finger_in_box(env) -> None:
+  robot = env.scene["robot"]
+  tip = robot.find_bodies("gripper_left_fingertip_left_link")[0][0]
+  way = env.scene["box"].data.root_link_pos_w - robot.data.body_link_pos_w[:, tip]
+  pose = robot.data.root_link_pose_w.clone()
+  pose[:, :3] += way
+  robot.write_root_link_pose_to_sim(pose)
+  _look(env)
+
+
+LYING = FLOOR + HALF_BOX
+
+
+@pytest.mark.parametrize("turn", [0.0, 37.0])
+def test_inside(env, turn) -> None:
+  crate = _pose(env, (0.6, 0.0, TABLE), turn * torch.pi / 180)
+  names = ("crate_120", "crate_170", "crate_240", "crate_320")
+  crate[:, :3] += env.scene.env_origins
+  for number, name in enumerate(names):
+    env.scene[name].write_root_link_pose_to_sim(
+      crate[number : number + 1], torch.tensor([number], device=env.device)
+    )
+  _look(env)
+  rim = crate_height(env)
+
+  _put_in_crate(env, 0, 0, LYING)
+  assert inside(env).all()
+  _put_in_crate(env, INNER_LENGTH / 2 - 0.03, INNER_WIDTH / 2 - 0.03, LYING)
+  assert inside(env).all()
+  # On the edge of the wall, and leaning on it with its centre just in the opening.
+  _put_in_crate(env, 0, INNER_WIDTH / 2 + 0.008, rim + HALF_BOX)
+  assert not inside(env).any()
+  _put_in_crate(env, 0, INNER_WIDTH / 2 - 0.02, rim)
+  assert not inside(env).any()
+  # Beside it, as high as inside.
+  _put_in_crate(env, 0, INNER_WIDTH / 2 + 0.1, LYING)
+  assert not inside(env).any()
+  _put_in_crate(env, INNER_LENGTH / 2 + 0.1, 0, LYING)
+  assert not inside(env).any()
+  # Over it.
+  _put_in_crate(env, 0, 0, rim + 0.1)
+  assert not inside(env).any()
+
+
+def test_a_box_that_leans_on_the_rim_is_not_inside(env) -> None:
+  """Its centre is under the rim, but by less than a quarter of its height."""
+  tilt = torch.tensor([[0.6], [0.0], [0.0]], device=env.device)
+  quat = quat_from_euler_xyz(*tilt).expand(NUM_ENVS, 4)
+  _put_in_crate(env, 0, INNER_WIDTH / 2 - 0.03, crate_height(env) - 0.005)
+  pose = env.scene["box"].data.root_link_pose_w.clone()
+  pose[:, 3:] = quat_mul(pose[:, 3:], quat)
+  env.scene["box"].write_root_link_pose_to_sim(pose)
+  _look(env)
+
+  assert not inside(env).any()
+
+
+def test_way_in_has_no_jumps(env) -> None:
+  """From the table over the long wall to the floor of the crate, in steps of 1 mm."""
+  rim, start = crate_height(env), INNER_WIDTH / 2 + 0.25
+  up = torch.arange(0, 0.45, 0.001)
+  across = torch.arange(0, start, 0.001)
+  top = HALF_BOX + 0.45
+  path = [(start, HALF_BOX + z) for z in up] + [(start - y, top) for y in across]
+  path += [(0.0, top - z) for z in torch.arange(0, top - LYING, 0.001)]
+  left = []
+  for y, z in path:
+    _put_in_crate(env, 0, float(y), float(z))
+    left.append(way_in(env))
+  left = torch.stack(left)
+
+  assert left.diff(dim=0).abs().max() < 1.5e-3
+  assert (left[-1] == 0).all()
+  over = len(up)
+  assert (left[over:].diff(dim=0) <= 1e-6).all(), "it grows on the way in"
+  # The way up pays until the box is 8 cm over the rim.
+  for number, height in enumerate(rim.tolist()):
+    rising = round(1000 * (height + 0.08 - HALF_BOX)) - 2
+    assert (left[:rising, number].diff() < 0).all()
+
+
+def test_way_in_is_the_way_over_the_rim(env) -> None:
+  rim = crate_height(env)
+  _put_in_crate(env, 0, INNER_WIDTH / 2 + 0.2, HALF_BOX)
+  clear = rim + 0.08
+  assert torch.allclose(way_in(env), clear - HALF_BOX + 0.2 + 0.08, atol=1e-4)
+  _put_in_crate(env, 0, 0, rim + 0.05)
+  assert torch.allclose(way_in(env), torch.full_like(rim, 0.05), atol=1e-4)
+
+
+@pytest.mark.parametrize("beside", [0.1, 0.25, 0.4])
+def test_lifting_pays(env, beside) -> None:
+  _put_in_crate(env, 0, INNER_WIDTH / 2 + beside, HALF_BOX)
+  before = bring(env)
+  _put_in_crate(env, 0, INNER_WIDTH / 2 + beside, HALF_BOX + 0.05)
+  assert (bring(env) - before).min() >= 0.01
+
+
+def test_letting_go_pays(env) -> None:
+  _put_in_crate(env, 0, 0, LYING)
+  free = packing_reward(env)
+  _put_hand_on_box(env, away=0.3)
+  assert not touched(env).any()
+  far = packing_reward(env)
+  _put_finger_in_box(env)
+  assert touched(env).all()
+
+  assert torch.allclose(free, far) and torch.allclose(free, torch.full_like(free, 4.0))
+  assert (packing_reward(env) < free - 1).all()
+
+
+def test_later_stages_pay_more(env) -> None:
+  rim = crate_height(env)
+  waiting = packing_reward(env)
+  _put_hand_on_box(env)
+  at_box = packing_reward(env)
+  _put_in_crate(env, 0, 0, rim + 0.08)
+  _put_hand_on_box(env)
+  over = packing_reward(env)
+  _put_in_crate(env, 0, 0, LYING)
+  _put_finger_in_box(env)
+  still_held = packing_reward(env)
+  env.scene["robot"].write_root_link_pose_to_sim(
+    _pose(env, (-1.0, 0, 0.906)) + _origin(env)
+  )
+  _look(env)
+  finished = packing_reward(env)
+
+  stages = torch.stack([waiting, at_box, over, still_held, finished])
+  assert (stages.diff(dim=0) > IN_VIEW_WEIGHT).all(), "looking pays more than going on"
+
+
+def _origin(env) -> torch.Tensor:
+  return torch.nn.functional.pad(env.scene.env_origins, (0, 4))
+
+
+def test_hand_distance_is_to_the_nearer_hand(env) -> None:
+  for side in ("left", "right"):
+    _put_hand_on_box(env, side, away=0.07)
+    assert torch.allclose(
+      hand_distance(env), torch.full((NUM_ENVS,), 0.07).to(env.device)
+    )
+    assert torch.allclose(reach(env), 1 - torch.tanh(hand_distance(env) / 0.2))
+
+
+def test_in_view(env) -> None:
+  robot = env.scene["robot"]
+  _put(env, "box", _pose(env, (0.6, 0.0, TABLE + HALF_BOX)))
+  assert (in_view(env) == 1).all()
+  _put(env, "box", _pose(env, (0.3, 0.0, TABLE + HALF_BOX)))
+  assert (in_view(env) == 0).all()
+  robot.write_root_link_pose_to_sim(_pose(env, (0, 0, 0.62)) + _origin(env))
+  _look(env)
+  assert (in_view(env) == 1).all()
+  _put(env, "box", _pose(env, (-0.6, 0.0, TABLE + HALF_BOX)))
+  assert (in_view(env) == 0).all()
+  # The robot has turned its back to the crate.
+  _put_in_crate(env, 0, 0, LYING)
+  behind = _pose(env, (0, 0, 0.906), torch.pi) + _origin(env)
+  robot.write_root_link_pose_to_sim(behind)
+  _look(env)
+  assert (in_view(env) == 1).all()
+
+
+def test_packed_needs_a_whole_second(env) -> None:
+  term = packed(TerminationTermCfg(func=packed, time_out=True), env)
+  _put_in_crate(env, 0, 0, LYING)
+  assert done(env).all()
+
+  assert not any(term(env).any() for _ in range(49))
+  assert term(env).all()
+
+  term.reset(torch.tensor([1], device=env.device))
+  assert term(env).tolist() == [True, False, True, True]
+
+  _put_finger_in_box(env)
+  assert not term(env).any()
+  env.scene["robot"].write_root_link_pose_to_sim(
+    _pose(env, (-1.0, 0, 0.906)) + _origin(env)
+  )
+  _look(env)
+  assert not any(term(env).any() for _ in range(49))
+  assert term(env).all()
+
+
+def test_failures(env) -> None:
+  assert not fallen(env).any() and not box_lost(env).any()
+  ids = torch.tensor([0], device=env.device)
+  lying = _pose(env, (0, 0, 0.8))
+  lying[:, 3:] = quat_from_euler_xyz(
+    *torch.tensor([[1.1], [0.0], [0.0]], device=env.device)
+  )
+  env.scene["robot"].write_root_link_pose_to_sim((lying + _origin(env))[:1], ids)
+  low = _pose(env, (0, 0, 0.45)) + _origin(env)
+  env.scene["robot"].write_root_link_pose_to_sim(low[1:2], ids + 1)
+  place = _pose(env, (0.3, 0.5, TABLE - 0.09)) + _origin(env)
+  env.scene["box"].write_root_link_pose_to_sim(place[2:3], ids + 2)
+  place[:, 2] -= 0.02
+  env.scene["box"].write_root_link_pose_to_sim(place[3:], ids + 3)
+  _look(env)
+
+  assert fallen(env).tolist() == [True, True, False, False]
+  assert box_lost(env).tolist() == [False, False, False, True]
+
+
+def test_everything_is_one_number_per_robot(env) -> None:
+  names = ("inside", "way_in", "hand_distance", "touched", "reach", "bring", "done")
+  names += ("packing_reward", "in_view", "fallen", "box_lost")
+  for name in names:
+    assert getattr(progress, name)(env).shape == (NUM_ENVS,), name
+  assert len(CRATE_HEIGHTS) == NUM_ENVS
