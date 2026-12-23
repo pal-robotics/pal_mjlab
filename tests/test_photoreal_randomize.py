@@ -158,7 +158,8 @@ def test_white_balance_turns_warm_light_white() -> None:
 
 
 def test_every_table_is_set_properly(folder) -> None:
-  env = ManagerBasedRlEnv(demo_env_cfg(64, (str(folder),)), DEVICE)
+  cfg = demo_env_cfg(64, (str(folder),), episode_length_s=10.0)
+  env = ManagerBasedRlEnv(cfg, DEVICE)
   env.reset()
   model, data, scene = env.sim.model, env.sim.data, env.scene
   origins = scene.env_origins

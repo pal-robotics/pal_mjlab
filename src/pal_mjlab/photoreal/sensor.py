@@ -1,7 +1,7 @@
 """A camera for mjlab scenes that sees the simulation inside scanned rooms."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -169,6 +169,19 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     if env_origins is not None:
       self._floor[env_ids] = env_origins[env_ids, 2]
     self._to_place[env_ids] = True
+
+  def swap(self, packs: Sequence[str | Path]) -> None:
+    """Show other rooms, for more of them than the GPU can hold.
+
+    Every environment has to be reset afterwards, so the time for it is between iterations.
+    It takes seconds, since raywarp cannot change its lights and has to start again.
+    """
+    if self._foreground is not None:
+      self._foreground.close()
+      self._foreground = None
+    self.pool.load(packs)
+    self.rooms.spot.fill_(-1)
+    self.reset()
 
   def set_main_light(
     self, env_ids: torch.Tensor, strength: torch.Tensor, turn: torch.Tensor

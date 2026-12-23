@@ -60,6 +60,9 @@ class NoForeground:
   def draw(self, active) -> None:
     pass
 
+  def close(self) -> None:
+    pass
+
 
 @pytest.fixture(scope="module")
 def folder(tmp_path_factory) -> Path:
@@ -307,6 +310,31 @@ def test_light_and_room_turn_together(tmp_path) -> None:
   assert (brighter_right(0, room) > 0) != (brighter_right(1, room) > 0)
 
 
+def test_swapped_rooms_look_as_if_they_had_always_been_there(folder, tmp_path) -> None:
+  pytest.importorskip("raywarp")
+  bare = tmp_path / "bare"
+  make_pack(make_room(furniture=False), "bare", "made up", "CC0", spots=3).save(bare)
+
+  def film(env) -> torch.Tensor:
+    env.reset()
+    ids = torch.arange(2, device=DEVICE)
+    env.scene["camera"].place(ids, ids, 1.0 * ids)
+    env.scene["camera"].reset()
+    return env.scene["camera"].data.rgb.clone()
+
+  fresh = film(_make_env(bare, 2, foreground=None, ball=True))
+  env = _make_env(folder, 2, foreground=None, ball=True)
+  before = film(env)
+  env.scene["camera"].swap([bare])
+  with pytest.raises(RuntimeError, match="without a room"):
+    env.scene["camera"].reset()
+    env.scene["camera"].data  # noqa: B018
+  assert env.scene["camera"].pool.num_spots == 3
+  after = film(env)
+
+  assert torch.equal(after, fresh) and not torch.equal(before, fresh)
+
+
 def test_materials_are_listed_by_use(folder, tmp_path) -> None:
   library = {"_source": "made up"}
   for name, uses in {
@@ -337,7 +365,8 @@ def test_materials_are_listed_by_use(folder, tmp_path) -> None:
 
 
 def test_look_draws_a_grid_of_environments(folder) -> None:
-  grid = look(LookCfg((folder,), folder / "grid.png", rows=1, columns=2))
+  cfg = LookCfg((folder,), folder / "grid.png", varied=False, rows=1, columns=2)
+  grid = look(cfg)
   height, width = TORSO_D435I.height, TORSO_D435I.width
 
   assert grid.shape == (height, 2 * width, 3) and grid.dtype == np.uint8

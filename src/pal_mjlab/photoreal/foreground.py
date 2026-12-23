@@ -64,6 +64,10 @@ class Foreground(Protocol):
     """Draw the environments whose entry (int32) is not 0; the others keep their image."""
     ...
 
+  def close(self) -> None:
+    """Give the GPU's memory back."""
+    ...
+
 
 @wp.kernel
 def _list_active(active: wp.array[wp.int32], ids: wp.array[wp.int32]):
@@ -293,6 +297,9 @@ class RaywarpForeground:
     if tint is not None:
       colour = wp.to_torch(self._model.mat_rgba)
       colour[(*where, slice(3))] = (colour[(*where, slice(3))] * tint).clamp(max=1)
+
+  def close(self) -> None:
+    self._renderer.close()
 
   def draw(self, active: wp.array) -> None:
     device = self._ids.device

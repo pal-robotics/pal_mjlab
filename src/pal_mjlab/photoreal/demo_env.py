@@ -121,16 +121,20 @@ def demo_env_cfg(
   packs: tuple[str, ...],
   textures: str = "",
   ranges: PhotorealRanges = VARIED,
-  table: TableRanges = VARIED_TABLE,
-  episode_length_s: float = 10.0,
+  table: TableRanges | None = VARIED_TABLE,
+  episode_length_s: float = 2.0,
 ) -> ManagerBasedRlEnvCfg:
+  """Without `table` ranges the table stays as `manipulation_scene_cfg` has it.
+
+  Nothing balances the robot, so it starts to tip over after two seconds.
+  """
   camera = PhotorealCameraCfg(name="camera", packs=packs, textures=textures)
   scene = manipulation_scene_cfg(num_envs, (camera,))
   scene.terrain = TerrainEntityCfg(terrain_type="plane")
   materials = MATERIALS if textures else {k: "" for k in MATERIALS}
   seen = {"sensor_name": "camera"}
   look = {**seen, "ranges": ranges, "materials": materials}
-  return ManagerBasedRlEnvCfg(
+  cfg = ManagerBasedRlEnvCfg(
     scene=scene,
     observations={
       "camera": ObservationGroupCfg(
@@ -156,3 +160,6 @@ def demo_env_cfg(
     decimation=4,
     episode_length_s=episode_length_s,
   )
+  if table is None:
+    del cfg.events["table"]
+  return cfg
