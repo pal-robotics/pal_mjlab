@@ -103,6 +103,14 @@ class StartStates:
     for name, memory in _memories(env).items():
       memory.restore(env_ids, part(name))
 
+  def are_finite(self) -> torch.Tensor:
+    """(n,) whether a state has neither NaN nor infinity in any part."""
+    finite = torch.ones(len(self), dtype=torch.bool, device=self.kind.device)
+    for value in self.values.values():
+      good = value.isfinite()
+      finite &= good.flatten(1).all(1) if good.dim() > 1 else good
+    return finite
+
   def take(self, rows: torch.Tensor) -> StartStates:
     return StartStates({name: value[rows] for name, value in self.values.items()})
 
@@ -274,15 +282,16 @@ class StartSampler:
 
   def keep(self, env: ManagerBasedRlEnv) -> None:
     """Store the robots that are at their moment, one at random in each episode, unless
-    they have failed or are done. The newest replace the oldest."""
+    they have failed, are done or are broken. The newest replace the oldest."""
     due = env.episode_length_buf == self._moment
     good = due & ~fallen(env) & ~box_lost(env) & ~done(env)
     env_ids = good.nonzero()[-self._own :, 0]
     held = torch.where(touched(env), KINDS.index("own_held"), KINDS.index("own_loose"))
     kind = torch.where(way_in(env) < OVER_CRATE, KINDS.index("own_over"), held)
     moments = StartStates.capture(env, env_ids, kind[env_ids])
-    places = torch.arange(self._kept, self._kept + len(env_ids), device=env.device)
-    self._kept += len(env_ids)
+    moments = moments.take(moments.are_finite())
+    places = torch.arange(self._kept, self._kept + len(moments), device=env.device)
+    self._kept += len(moments)
     self.states.put(self._first_own + places % self._own, moments)
 
 

@@ -192,3 +192,18 @@ def test_success_counts_for_the_kind_that_the_episode_started_as(env) -> None:
   wanted = torch.where(present, 0.0, 0.5)
   wanted[KINDS.index("in_hand")] = 1.0
   assert sampler.success.mean().tolist() == wanted.tolist()
+
+
+def test_broken_states_are_not_kept(env) -> None:
+  """NaN is neither fallen nor lost nor done, and would break all that start from it."""
+  env.reset()
+  robot, sampler = env.scene["robot"], _sampler(env)
+  sampler.states.kind[ROBOTS:] = 0
+  broken = torch.arange(16, device=env.device)
+  speeds = torch.full((16, robot.num_joints), torch.nan, device=env.device)
+  for _ in range(3 * STEPS):
+    robot.write_joint_velocity_to_sim(speeds, env_ids=broken)
+    _steps(env, 1)
+  own = sampler.states.take(sampler.states.kind >= FIRST_OWN)
+  assert len(own) > 16
+  assert own.are_finite().all()
