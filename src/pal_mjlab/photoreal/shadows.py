@@ -109,6 +109,10 @@ class SceneShadows:
     Args:
       ends: how far the room is behind each pixel, as `draw_room` finds it.
     """
+    with wp.ScopedDevice(self._device):  # which mujoco_warp works on
+      return self._cast(pool, cameras, foreground, ends, active)
+
+  def _cast(self, pool, cameras, foreground, ends, active) -> wp.array:
     device, width = self._device, self.shade.shape[2]
     mjwarp.refit_bvh(self._model, self._data, self._tree)
     everywhere = mjwarp._src.types.vec6f(-1, -1, -1, -1, -1, -1)

@@ -349,7 +349,7 @@ def _make_library(folder: Path) -> None:
     "card": ["box"],
     "pine": ["table", "box"],
   }.items():
-    (tmp_path / name).mkdir()
+    (folder / name).mkdir()
     colour = np.zeros((8, 8, 3), np.uint8)
     Image.fromarray(colour).save(folder / name / "colour.png")
     library[name] = {"for": uses, "metres": 1.0}
