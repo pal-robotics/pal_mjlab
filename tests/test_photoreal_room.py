@@ -13,7 +13,13 @@ pytest.importorskip("mujoco_warp", minversion="4.2")
 from pal_mjlab.photoreal.bake import bake_probes, draw_splats
 from pal_mjlab.photoreal.cubemap import linear_to_srgb, srgb_to_linear
 from pal_mjlab.photoreal.report import psnr, random_views
-from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room, pack_srgb
+from pal_mjlab.photoreal.room import (
+  EnvRooms,
+  RoomPool,
+  all_of,
+  draw_room,
+  pack_srgb,
+)
 from pal_mjlab.photoreal.scene_pack import (
   HEADINGS,
   PROBE_OFFSETS,
@@ -71,7 +77,7 @@ def _draw(pool, pack, spot, position, rotation, yaw, origin, foreground=None, **
   out = kwargs.pop("out", None)
   if out is None:
     out = wp.zeros((count, HEIGHT, WIDTH), dtype=wp.uint32, device=DEVICE)
-  active = kwargs.pop("active", wp.ones(count, dtype=wp.int32, device=DEVICE))
+  chosen = kwargs.pop("chosen", all_of(count, DEVICE))
   linear = kwargs.pop("linear", None)
   if linear is None:
     linear = wp.zeros((count, HEIGHT, WIDTH), dtype=wp.vec3h, device=DEVICE)
@@ -82,11 +88,11 @@ def _draw(pool, pack, spot, position, rotation, yaw, origin, foreground=None, **
     wp.array((back @ rotation).astype(np.float32), dtype=wp.mat33, device=DEVICE),
     wp.array(np.float32([FOVY]), device=DEVICE),
     foreground or _empty(count),
-    active,
+    chosen,
     linear,
     **kwargs,
   )
-  pack_srgb(linear, active, out)
+  pack_srgb(linear, chosen, out)
   images = out.numpy().view(np.uint8).reshape(count, HEIGHT, WIDTH, 4)
   return images[..., :3].copy()
 
@@ -261,13 +267,13 @@ def test_covered_pixels_are_the_foreground(pool, pack) -> None:
 
 
 @needs_gpu
-def test_inactive_environments_keep_their_image(pool, pack) -> None:
+def test_the_others_keep_their_image(pool, pack) -> None:
   spot = np.zeros(2, int)
   position, rotation = random_views(pack, spot, np.random.default_rng(4))
   out = wp.full((2, HEIGHT, WIDTH), wp.uint32(7), dtype=wp.uint32, device=DEVICE)
-  active = wp.array([0, 1], dtype=wp.int32, device=DEVICE)
+  chosen = wp.array([1], dtype=wp.int32, device=DEVICE)
   still = (np.zeros(2), np.zeros((2, 3)))
-  _draw(pool, pack, spot, position, rotation, *still, active=active, out=out)
+  _draw(pool, pack, spot, position, rotation, *still, chosen=chosen, out=out)
 
   assert (out.numpy()[0] == 7).all()
   assert out.numpy()[1].std() > 0
@@ -280,8 +286,7 @@ def test_environments_without_a_room_are_black(pool) -> None:
   camera = wp.zeros(1, dtype=wp.vec3, device=DEVICE)
   turn = wp.array(np.eye(3, dtype="f4")[None], dtype=wp.mat33, device=DEVICE)
   fovy = wp.array(np.float32([FOVY]), device=DEVICE)
-  active = wp.ones(1, dtype=wp.int32, device=DEVICE)
-  draw_room(pool, rooms, camera, turn, fovy, _empty(1), active, out)
+  draw_room(pool, rooms, camera, turn, fovy, _empty(1), all_of(1, DEVICE), out)
 
   assert (out.numpy() == 0).all()
 

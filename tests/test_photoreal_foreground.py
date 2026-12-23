@@ -17,6 +17,7 @@ from pal_mjlab.photoreal.demo_scene import (  # noqa: E402
   write_default_state,
 )
 from pal_mjlab.photoreal.light import MainLight  # noqa: E402
+from pal_mjlab.photoreal.room import all_of  # noqa: E402
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import (  # noqa: E402
   KANGAROO_FULL_XML,
 )
@@ -45,7 +46,7 @@ def _images(foreground) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _all(num_envs: int) -> wp.array:
-  return wp.ones(num_envs, dtype=wp.int32, device=DEVICE)
+  return all_of(num_envs, DEVICE)
 
 
 def _turn(foreground, index: list[int], yaw: list[float], strength=1.0) -> None:
@@ -345,14 +346,14 @@ def test_moving_the_robot_changes_the_replayed_image(robot_scene) -> None:
 
 
 @needs_gpu
-def test_inactive_environments_keep_their_image(robot_scene) -> None:
+def test_the_others_keep_their_image(robot_scene) -> None:
   scene, sim = robot_scene
   write_default_state(scene, sim)
   foreground = _robot_foreground(sim)
   foreground.draw(_all(2))
   before = _images(foreground)
   _move_base(scene, sim, [0, 1], 0.1)
-  foreground.draw(wp.array([1, 0], dtype=wp.int32, device=DEVICE))
+  foreground.draw(wp.array([0], dtype=wp.int32, device=DEVICE))
 
   for old, new in zip(before, _images(foreground), strict=True):
     assert (new[1] == old[1]).all()

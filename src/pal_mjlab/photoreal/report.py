@@ -13,7 +13,7 @@ from PIL import Image
 
 from pal_mjlab.photoreal.bake import draw_splats
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
-from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room, pack_srgb
+from pal_mjlab.photoreal.room import EnvRooms, RoomPool, all_of, draw_room, pack_srgb
 from pal_mjlab.photoreal.scene_pack import HEADINGS, ScenePack
 from pal_mjlab.photoreal.splats import load_splats
 
@@ -87,7 +87,7 @@ def report(cfg: ReportCfg) -> None:
   rooms.spot.assign(spots.astype(np.int32))
   rooms.origin.assign(pool.spot_points.numpy()[spots])
   linear = wp.zeros(shape, dtype=wp.vec3h, device=device)
-  active = wp.ones(len(spots), dtype=wp.int32, device=device)
+  chosen = all_of(len(spots), device)
   draw_room(
     pool,
     rooms,
@@ -95,11 +95,11 @@ def report(cfg: ReportCfg) -> None:
     wp.array(rotation.astype(np.float32), dtype=wp.mat33, device=device),
     wp.array(np.float32([mount.fovy]), device=device),
     _NoForeground(shape, device),
-    active,
+    chosen,
     linear,
   )
   out = wp.zeros(shape, dtype=wp.uint32, device=device)
-  pack_srgb(linear, active, out)
+  pack_srgb(linear, chosen, out)
   images = out.numpy().view(np.uint8).reshape(*shape, 4)[..., :3]
 
   difference = np.abs(images.astype(int) - reference)

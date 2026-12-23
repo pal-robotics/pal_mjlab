@@ -8,7 +8,7 @@ import warp as wp
 pytest.importorskip("mujoco_warp", minversion="4.2")
 
 from pal_mjlab.photoreal.camera_model import CameraModel
-from pal_mjlab.photoreal.room import pack_srgb
+from pal_mjlab.photoreal.room import all_of, pack_srgb
 
 pytestmark = pytest.mark.skipif(not wp.is_cuda_available(), reason="needs a GPU")
 
@@ -27,7 +27,7 @@ def _scene(num_envs: int = 1, seed: int = 0, size=(120, 212)) -> np.ndarray:
 
 
 def _expose(
-  camera, light, elapsed=np.inf, velocity=None, active=None, out=None, keep=True
+  camera, light, elapsed=np.inf, velocity=None, chosen=None, out=None, keep=True
 ):
   """One image, as (num_envs, h, w, 3) uint8."""
   num_envs = len(light)
@@ -36,13 +36,13 @@ def _expose(
     velocity = wp.array(velocity, dtype=wp.vec2h, device=DEVICE)
   if out is None:
     out = wp.zeros(light.shape[:3], dtype=wp.uint32, device=DEVICE)
-  if active is None:
-    active = [1] * num_envs
+  if chosen is None:
+    chosen = range(num_envs)
   waited = torch.full((num_envs,), float(elapsed), device=DEVICE)
-  active = wp.array(active, dtype=wp.int32, device=DEVICE)
-  camera.expose(linear, velocity, waited, active, out)
+  ids = wp.array(list(chosen), dtype=wp.int32, device=DEVICE)
+  camera.expose(linear, velocity, waited, ids, out)
   if keep:
-    camera.keep(wp.to_torch(active) != 0)
+    camera.keep(torch.isin(torch.arange(num_envs, device=DEVICE), wp.to_torch(ids)))
   return out.numpy().view(np.uint8).reshape(*light.shape[:3], 4)[..., :3].copy()
 
 
@@ -55,7 +55,7 @@ def test_untouched_it_only_packs() -> None:
   light = _scene(2)
   linear = wp.array(light, dtype=wp.vec3h, device=DEVICE)
   packed = wp.zeros(light.shape[:3], dtype=wp.uint32, device=DEVICE)
-  pack_srgb(linear, wp.ones(2, dtype=wp.int32, device=DEVICE), packed)
+  pack_srgb(linear, all_of(2, DEVICE), packed)
   expected = packed.numpy().view(np.uint8).reshape(*light.shape[:3], 4)[..., :3]
   velocity = np.full((*light.shape[:3], 2), 50.0)
 
@@ -186,7 +186,7 @@ def test_tone_adds_contrast() -> None:
   assert more[0] == less[0] == 0 and more[-1] == less[-1] == 255
 
 
-def test_inactive_environments_wait() -> None:
+def test_the_others_wait() -> None:
   camera, alone = CameraModel(2, DEVICE), CameraModel(2, DEVICE)
   for each in (camera, alone):
     each.automatic[:] = 1
@@ -194,7 +194,7 @@ def test_inactive_environments_wait() -> None:
   light = _scene(2)
   out = wp.zeros(light.shape[:3], dtype=wp.uint32, device=DEVICE)
   first = _expose(camera, light, out=out)
-  second = _expose(camera, 4 * light, 0.04, active=[1, 0], out=out)
+  second = _expose(camera, 4 * light, 0.04, chosen=[0], out=out)
   _expose(alone, light)
 
   assert np.array_equal(first[1], second[1]) and not np.array_equal(first[0], second[0])

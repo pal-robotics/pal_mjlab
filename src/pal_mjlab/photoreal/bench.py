@@ -37,7 +37,7 @@ from pal_mjlab.photoreal.foreground import RaywarpForeground
 from pal_mjlab.photoreal.light import PEAK, split_light
 from pal_mjlab.photoreal.materials import add_library
 from pal_mjlab.photoreal.motion import PixelMotion
-from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
+from pal_mjlab.photoreal.room import EnvRooms, RoomPool, all_of, draw_room
 from pal_mjlab.photoreal.shadows import SceneShadows
 from pal_mjlab.tasks.manipulation.eurobox.events import eurobox_materials
 from pal_mjlab.tasks.manipulation.packing.scene import (
@@ -197,7 +197,7 @@ def bench(cfg: BenchCfg) -> dict:
     foreground.set_materials(
       everyone, top, tables.to(device)[everyone % len(tables)][:, None]
     )
-  active = wp.ones(num_envs, dtype=wp.int32, device=device)
+  chosen = all_of(num_envs, device)
 
   camera = sim.mj_model.camera(TORSO_D435I.name).id
   shape = (num_envs, TORSO_D435I.height, TORSO_D435I.width)
@@ -232,7 +232,7 @@ def bench(cfg: BenchCfg) -> dict:
       robot.write_root_link_pose_to_sim(poses[count % _POSES])
       sim.forward()
       clock.skip()
-      foreground.draw(active)
+      foreground.draw(chosen)
       clock.lap("foreground")
       if pool is not None:
         cameras, ends = draw_room(
@@ -242,15 +242,15 @@ def bench(cfg: BenchCfg) -> dict:
           sim.wp_data.cam_xmat[:, camera],
           sim.wp_model.cam_fovy[:, camera],
           foreground,
-          active,
+          chosen,
           linear,
           shadows=shadows,
           peak=PEAK,
         )
         clock.lap("room")
-        moves = motion.measure(cameras, foreground, ends, active)
-        model.expose(linear, moves, elapsed, active, images)
-        model.keep(wp.to_torch(active) != 0)
+        moves = motion.measure(cameras, foreground, ends, chosen)
+        model.expose(linear, moves, elapsed, chosen, images)
+        model.keep(torch.ones_like(everyone, dtype=torch.bool))
         clock.lap("camera")
       if encoder is not None:
         encoder(wp.to_torch(images).view(torch.uint8).view(*shape, 4)[..., :3])

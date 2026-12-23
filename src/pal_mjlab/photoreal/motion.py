@@ -34,19 +34,21 @@ class PixelMotion:
     self.velocity = wp.zeros(shape, dtype=wp.vec2h, device=data.cvel.device)
 
   def measure(
-    self, cameras: Cameras, foreground: "Foreground", ends: wp.array, active: wp.array
+    self, cameras: Cameras, foreground: "Foreground", ends: wp.array, chosen: wp.array
   ) -> wp.array:
     """vec2h (num_envs, height, width), pixels per second to the right and down.
 
+    `chosen`, int32 (k,), are the environments to measure; the others keep what they had.
     `ends` is how far the room is at every pixel, as `draw_room` returns it.
     """
     bodies = _Bodies()
     bodies.of_geom, bodies.root = self._model.geom_bodyid, self._model.body_rootid
     bodies.velocity, bodies.centre = self._data.cvel, self._data.subtree_com
     shown = [foreground.coverage, foreground.distance, foreground.geom, ends]
-    inputs = [cameras, bodies, self._camera_body, *shown, active]
+    inputs = [cameras, bodies, self._camera_body, *shown, chosen]
     out = self.velocity
-    wp.launch(_measure_motion, out.shape, inputs, [out], device=out.device)
+    size = (len(chosen), *out.shape[1:])
+    wp.launch(_measure_motion, size, inputs, [out], device=out.device)
     return out
 
 
@@ -78,12 +80,11 @@ def _measure_motion(
   distance: wp.array3d[wp.float32],
   geom: wp.array3d[wp.int32],
   ends: wp.array3d[wp.float32],
-  active: wp.array[wp.int32],
+  chosen: wp.array[wp.int32],
   velocity: wp.array3d[wp.vec2h],
 ):
-  i, row, column = wp.tid()
-  if active[i] == 0:
-    return
+  k, row, column = wp.tid()
+  i = chosen[k]
   height, width = coverage.shape[1], coverage.shape[2]
   fovy = cameras.fovy[i % cameras.fovy.shape[0]]
   focal = 0.5 * wp.float32(height) / wp.tan(0.5 * wp.radians(fovy))

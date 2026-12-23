@@ -20,6 +20,7 @@ from pal_mjlab.photoreal.room import (
   EnvRooms,
   Panoramas,
   RoomPool,
+  all_of,
   draw_room,
   surface_normal,
 )
@@ -102,8 +103,8 @@ def _draw(
     everyone = torch.arange(num_envs, device=DEVICE)
     turn = torch.full((num_envs,), yaw, device=DEVICE)
     foreground.set_environment(everyone, 0 * everyone, -turn, torch.ones_like(turn))
-    active = wp.ones(num_envs, dtype=wp.int32)
-    foreground.draw(active)
+    chosen = all_of(num_envs, DEVICE)
+    foreground.draw(chosen)
     rooms = EnvRooms(num_envs, DEVICE)
     rooms.spot.fill_(0)
     rooms.yaw.fill_(yaw)
@@ -111,7 +112,7 @@ def _draw(
     for shade in (None, shadows):
       out = wp.zeros((num_envs, *size), dtype=wp.vec3h)
       camera = (data.cam_xpos[:, 0], data.cam_xmat[:, 0], model.cam_fovy[:, 0])
-      draw_room(pool, rooms, *camera, foreground, active, out, shadows=shade)
+      draw_room(pool, rooms, *camera, foreground, chosen, out, shadows=shade)
       images.append(out.numpy().astype(np.float32))
   before, after = images
   return SimpleNamespace(

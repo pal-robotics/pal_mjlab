@@ -5,6 +5,7 @@ import copy
 import mujoco
 import mujoco_warp as mjwarp
 import numpy as np
+import torch
 import warp as wp
 
 from pal_mjlab.photoreal.room import (
@@ -25,7 +26,8 @@ _TILE = 4
 _RAYS = 4
 """Per pixel, into the half space over a surface."""
 _SLICES = 8
-"""An image is done in this many parts, to save memory."""
+"""Images of all environments are done in this many parts, to save memory. Fewer environments
+take fewer parts, down to one."""
 _FARTHEST = 6.0
 """Metres from the camera. The robot's shade does not reach further."""
 _REACH = 1.5
@@ -45,6 +47,32 @@ def without_ground(mj_model: mujoco.MjModel) -> mujoco.MjModel:
   shown = copy.copy(mj_model)
   shown.geom_group[shown.geom_bodyid == terrain] = HIDDEN_GROUP
   return shown
+
+
+class _Some:
+  """MuJoCo Warp's model or data, with only some of the environments in these arrays.
+
+  Its functions work on all environments. So they get one that has no others.
+  """
+
+  def __init__(
+    self, whole, names: tuple[str, ...], num_envs: int, ids: torch.Tensor
+  ) -> None:
+    self._whole, self.nworld = whole, len(ids)
+    for name in names:
+      values = getattr(whole, name)
+      if values.shape[0] == num_envs:
+        some = wp.to_torch(values)[ids]
+        values = wp.from_torch(some, dtype=values.dtype)
+      setattr(self, name, values)
+
+  def __getattr__(self, name: str):
+    return getattr(self._whole, name)
+
+
+_OF_MODEL = ("geom_size", "geom_rgba", "geom_matid", "geom_dataid", "mat_rgba")
+_OF_DATA = ("geom_xpos", "geom_xquat")
+"""What refitting the search tree and casting rays read of every environment."""
 
 
 class SceneShadows:
@@ -84,17 +112,18 @@ class SceneShadows:
 
     if height % _SLICES:
       raise ValueError(f"images must be a multiple of {_SLICES} pixels high")
-    count = (num_envs, height // _SLICES * width)
+    # At least one whole image.
+    self._most_rays = max(num_envs, _SLICES) * (height // _SLICES) * width
 
     def scratch(dtype) -> wp.array:
-      return wp.zeros(count, dtype=dtype, device=self._device)
+      return wp.zeros(self._most_rays, dtype=dtype, device=self._device)
 
     self._points, self._normals = scratch(wp.vec3), scratch(wp.vec3)
     self._shows, self._directions = scratch(wp.int32), scratch(wp.vec3)
     self._traced, self._away = scratch(wp.bool), scratch(wp.float32)
     self._geom, self._facing = scratch(wp.int32), scratch(wp.vec3)
     self._light, self._around = scratch(wp.vec2), scratch(wp.vec2)
-    self._no_body = wp.full(count[1], -1, dtype=wp.int32, device=self._device)
+    self._no_body = wp.full(height * width, -1, dtype=wp.int32, device=self._device)
 
   def cast(
     self,
@@ -102,23 +131,41 @@ class SceneShadows:
     cameras: Cameras,
     foreground,
     ends: wp.array,
-    active: wp.array,
+    chosen: wp.array,
   ) -> wp.array:
     """Find the shade on every surface that the cameras see.
 
     Args:
       ends: how far the room is behind each pixel, as `draw_room` finds it.
+      chosen: int32 (k,), the environments to do. The others keep their shade.
     """
     with wp.ScopedDevice(self._device):  # which mujoco_warp works on
-      return self._cast(pool, cameras, foreground, ends, active)
+      return self._cast(pool, cameras, foreground, ends, chosen)
 
-  def _cast(self, pool, cameras, foreground, ends, active) -> wp.array:
-    device, width = self._device, self.shade.shape[2]
-    mjwarp.refit_bvh(self._model, self._data, self._tree)
+  def _cast(self, pool, cameras, foreground, ends, chosen) -> wp.array:
+    device, (num_envs, height, width) = self._device, self.shade.shape
+    ids = wp.to_torch(chosen).long()
+    # The chosen ones are the first in the search tree. Nobody looks at the rest of it.
+    model = _Some(self._model, _OF_MODEL, num_envs, ids)
+    data = _Some(self._data, _OF_DATA, num_envs, ids)
+    mjwarp.refit_bvh(model, data, self._tree)
     everywhere = mjwarp._src.types.vec6f(-1, -1, -1, -1, -1, -1)
-    count = self._points.shape
-    for part in range(_SLICES):
-      first = part * (self.shade.shape[1] // _SLICES)
+    # Few environments fit in one go: then there are fewer launches, and each has more to do.
+    parts = 1
+    while len(ids) * height * width > parts * self._most_rays:
+      parts *= 2
+    count = (len(ids), height // parts * width)
+
+    def scratch(array: wp.array) -> wp.array:
+      return array[: count[0] * count[1]].reshape(count)
+
+    points, normals = scratch(self._points), scratch(self._normals)
+    shows, directions = scratch(self._shows), scratch(self._directions)
+    traced, away = scratch(self._traced), scratch(self._away)
+    geom, facing = scratch(self._geom), scratch(self._facing)
+    light, around = scratch(self._light), scratch(self._around)
+    for part in range(parts):
+      first = part * (height // parts)
       wp.launch(
         _find_surfaces,
         count,
@@ -130,49 +177,50 @@ class SceneShadows:
           foreground.normal,
           foreground.geom,
           ends,
-          active,
+          chosen,
           first,
         ],
-        [self._points, self._normals, self._shows, self._light, self._around],
+        [points, normals, shows, light, around],
         device=device,
       )
       for ray in range(1 + _RAYS):
         shown = [
           pool.light_table,
           cameras,
-          self._normals,
-          self._shows,
+          chosen,
+          normals,
+          shows,
           first,
           width,
           ray,
         ]
-        wp.launch(_aim, count, shown, [self._directions, self._traced], device=device)
+        wp.launch(_aim, count, shown, [directions, traced], device=device)
         mjwarp.rays(
-          self._model,
-          self._data,
-          self._points,
-          self._directions,
+          model,
+          data,
+          points,
+          directions,
           everywhere,
           True,
-          self._no_body,
-          self._away,
-          self._geom,
-          self._facing,
+          self._no_body[: count[1]],
+          away,
+          geom,
+          facing,
           self._tree,
-          self._traced,
+          traced,
         )
-        found = [self._directions, self._traced, self._away, self._geom, self._facing]
+        found = [directions, traced, away, geom, facing]
         wp.launch(
           _gather,
           count,
-          [*shown[:4], *found, self._casts, self._root, ray],
-          [self._light, self._around],
+          [*shown[:5], *found, self._casts, self._root, ray],
+          [light, around],
           device=device,
         )
       wp.launch(
         _store,
         count,
-        [self._shows, self._light, self._around, first],
+        [chosen, shows, light, around, first],
         [self.shade],
         device=device,
       )
@@ -203,7 +251,7 @@ def _find_surfaces(
   normal: wp.array3d[wp.vec3h],
   geom: wp.array3d[wp.int32],
   ends: wp.array3d[wp.float32],
-  active: wp.array[wp.int32],
+  chosen: wp.array[wp.int32],
   first: wp.int32,
   points: wp.array2d[wp.vec3],
   normals: wp.array2d[wp.vec3],
@@ -215,14 +263,15 @@ def _find_surfaces(
 
   `shows` is 0 for nothing, -1 for the room, and 1 more than the geom for the simulation.
   """
-  i, ray = wp.tid()
+  n, ray = wp.tid()
+  i = chosen[n]
   height, width = ends.shape[1], ends.shape[2]
   row, column = first + ray // width, ray % width
-  shows[i, ray] = 0
-  light[i, ray] = wp.vec2(0.0)
-  around[i, ray] = wp.vec2(0.0)
+  shows[n, ray] = 0
+  light[n, ray] = wp.vec2(0.0)
+  around[n, ray] = wp.vec2(0.0)
   spot = cameras.spot[i]
-  if active[i] == 0 or spot < 0:
+  if spot < 0:
     return
   x, y = wp.float32(column) + 0.5, wp.float32(row) + 0.5
   direction = ray_in_room(cameras, i, x, y, width, height)
@@ -230,18 +279,18 @@ def _find_surfaces(
   if coverage[i, row, column] >= 0.5 and wp.isfinite(distance[i, row, column]):
     away = distance[i, row, column]
     out = wp.vec3(normal[i, row, column])
-    shows[i, ray] = 1 + geom[i, row, column]
+    shows[n, ray] = 1 + geom[i, row, column]
   elif ends[i, row, column] < _FARTHEST:
     away = ends[i, row, column]
     point = place_in_room(cameras, i) + direction * away
     floor = wp.vec3(cameras.spot_points[spot])
     out = wp.quat_rotate_inv(turn, surface_normal(images, spot, point, floor[2]))
-    shows[i, ray] = -1
+    shows[n, ray] = -1
   else:
     return
   ahead = wp.quat_rotate_inv(turn, direction)
-  points[i, ray] = cameras.position[i] + ahead * away + out * _OFF
-  normals[i, ray] = out
+  points[n, ray] = cameras.position[i] + ahead * away + out * _OFF
+  normals[n, ray] = out
 
 
 @wp.func
@@ -263,6 +312,7 @@ def _around_axis(axis: wp.vec3, x: wp.float32, y: wp.float32, z: wp.float32) -> 
 def _aim(
   lights: RoomLights,
   cameras: Cameras,
+  chosen: wp.array[wp.int32],
   normals: wp.array2d[wp.vec3],
   shows: wp.array2d[wp.int32],
   first: wp.int32,
@@ -275,11 +325,12 @@ def _aim(
 
   raywarp has already cast the main light's shadows on the simulation.
   """
-  i, ray = wp.tid()
-  traced[i, ray] = False
-  if shows[i, ray] == 0 or (k == 0 and shows[i, ray] > 0):
+  n, ray = wp.tid()
+  i = chosen[n]
+  traced[n, ray] = False
+  if shows[n, ray] == 0 or (k == 0 and shows[n, ray] > 0):
     return
-  place, normal = _place_in_tile(first, width, ray), normals[i, ray]
+  place, normal = _place_in_tile(first, width, ray), normals[n, ray]
   if k == 0:
     spot = cameras.spot[i]
     if lights.angle[spot] <= 0.0:
@@ -299,8 +350,8 @@ def _aim(
     ahead = _around_axis(
       normal, out * wp.cos(turn), out * wp.sin(turn), wp.sqrt(1.0 - share)
     )
-  directions[i, ray] = ahead
-  traced[i, ray] = True
+  directions[n, ray] = ahead
+  traced[n, ray] = True
 
 
 @wp.func
@@ -317,6 +368,7 @@ def _radiance(lights: RoomLights, spot: wp.int32, direction: wp.vec3) -> wp.floa
 def _gather(
   lights: RoomLights,
   cameras: Cameras,
+  chosen: wp.array[wp.int32],
   normals: wp.array2d[wp.vec3],
   shows: wp.array2d[wp.int32],
   directions: wp.array2d[wp.vec3],
@@ -330,27 +382,28 @@ def _gather(
   light: wp.array2d[wp.vec2],
   around: wp.array2d[wp.vec2],
 ):
-  i, ray = wp.tid()
-  if not traced[i, ray]:
+  n, ray = wp.tid()
+  i = chosen[n]
+  if not traced[n, ray]:
     return
-  ahead, spot = directions[i, ray], cameras.spot[i]
-  blocked = away[i, ray] >= 0.0 and wp.dot(facing[i, ray], ahead) < 0.0
-  if blocked and shows[i, ray] > 0:
+  ahead, spot = directions[n, ray], cameras.spot[i]
+  blocked = away[n, ray] >= 0.0 and wp.dot(facing[n, ray], ahead) < 0.0
+  if blocked and shows[n, ray] > 0:
     # A robot's collision shapes wrap its meshes, which must not shade themselves.
-    own = shows[i, ray] - 1
-    if root[geom[i, ray]] == root[own] and not casts[own]:
+    own = shows[n, ray] - 1
+    if root[geom[n, ray]] == root[own] and not casts[own]:
       blocked = False
   if k == 0:
     towards = _towards_light(lights, cameras, i)
-    cosine = wp.max(wp.dot(towards, normals[i, ray]), 0.0)
-    lit = wp.where(blocked and away[i, ray] < _LIGHT_REACH, 0.0, cosine)
-    light[i, ray] = wp.vec2(lit, cosine)
+    cosine = wp.max(wp.dot(towards, normals[n, ray]), 0.0)
+    lit = wp.where(blocked and away[n, ray] < _LIGHT_REACH, 0.0, cosine)
+    light[n, ray] = wp.vec2(lit, cosine)
   else:
     comes = _radiance(lights, spot, wp.quat_rotate(_turn(cameras, i), ahead))
     passes = wp.float32(1.0)
     if blocked:
-      passes = wp.smoothstep(0.5 * _REACH, _REACH, away[i, ray])
-    around[i, ray] += comes * wp.vec2(passes, 1.0)
+      passes = wp.smoothstep(0.5 * _REACH, _REACH, away[n, ray])
+    around[n, ray] += comes * wp.vec2(passes, 1.0)
 
 
 @wp.func
@@ -360,24 +413,26 @@ def _byte(x: wp.float32) -> wp.uint32:
 
 @wp.kernel
 def _store(
+  chosen: wp.array[wp.int32],
   shows: wp.array2d[wp.int32],
   light: wp.array2d[wp.vec2],
   around: wp.array2d[wp.vec2],
   first: wp.int32,
   shade: wp.array3d[wp.uint32],
 ):
-  i, ray = wp.tid()
+  n, ray = wp.tid()
+  i = chosen[n]
   width = shade.shape[2]
   row, column = first + ray // width, ray % width
-  what = wp.where(shows[i, ray] < 0, ROOM, FOREGROUND)
-  if shows[i, ray] == 0:
+  what = wp.where(shows[n, ray] < 0, ROOM, FOREGROUND)
+  if shows[n, ray] == 0:
     what = 0
   arrives = wp.float32(1.0)
-  if around[i, ray][1] > 0.0:
-    arrives = around[i, ray][0] / around[i, ray][1]
+  if around[n, ray][1] > 0.0:
+    arrives = around[n, ray][0] / around[n, ray][1]
   shade[i, row, column] = (
     _byte(arrives)
-    | (_byte(light[i, ray][0]) << wp.uint32(8))
-    | (_byte(light[i, ray][1]) << wp.uint32(16))
+    | (_byte(light[n, ray][0]) << wp.uint32(8))
+    | (_byte(light[n, ray][1]) << wp.uint32(16))
     | (wp.uint32(what) << wp.uint32(24))
   )

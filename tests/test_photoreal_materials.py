@@ -116,7 +116,7 @@ def _forearm(monkeypatch, bent: float, pattern=None) -> tuple[np.ndarray, np.nda
     data = mjwarp.put_data(mj_model, mj_data)
     white = np.ones((32, 64, 3), np.float32)
     film = RaywarpForeground(mj_model, model, data, mount, [(white, None)])
-    film.draw(wp.ones(1, dtype=wp.int32))
+    film.draw(wp.zeros(1, dtype=wp.int32))
   return film.linear.numpy()[0], film.coverage.numpy()[0]
 
 
@@ -172,7 +172,7 @@ def test_each_environment_can_have_its_own_materials(tmp_path) -> None:
       torch.tensor([mj_model.material("matt").id], device=DEVICE),
       torch.tensor([[ids[0]], [ids[1]]], device=DEVICE),
     )
-    film.draw(wp.ones(3, dtype=wp.int32))
+    film.draw(wp.array([0, 1, 2], dtype=wp.int32))
   # Drawing see-through things is slower, and here there are none.
   assert re.search(r"transparency +off", str(film._renderer.explain()))
   red, plain, blue = film.linear.numpy()[:, 16:48, 16:48]

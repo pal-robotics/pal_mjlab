@@ -23,6 +23,7 @@ from mjlab.tasks.manipulation.mdp.observations import camera_rgb
 from mjlab.terrains import TerrainEntityCfg
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I, CameraMount
 from pal_mjlab.photoreal.look import LookCfg, look
+from pal_mjlab.photoreal.randomize import randomize_look
 from pal_mjlab.photoreal.scene_pack import HEADINGS, find_floor, find_spots, make_pack
 from pal_mjlab.photoreal.sensor import PhotorealCameraCfg, randomize_room
 from photoreal_rooms import make_room
@@ -57,7 +58,7 @@ class NoForeground:
   def set_materials(self, env_ids, changed, like, tint) -> None:
     pass
 
-  def draw(self, active) -> None:
+  def draw(self, chosen) -> None:
     pass
 
   def close(self) -> None:
@@ -216,6 +217,47 @@ def test_reset_changes_only_that_environment(folder) -> None:
   second = _step(env)
   assert _changed(after, second) == [True, False, True]
   assert _changed(second, _step(env)) == [False, True, False]
+
+
+def _draw_only(camera, robots: list[int]) -> torch.Tensor:
+  """These robots' images again, at the same moment, on top of black ones."""
+  camera._images.zero_()
+  camera._age[:] = 0.0
+  camera._age[robots] = torch.inf
+  return camera._compute_data().rgb.clone()
+
+
+def test_an_image_is_the_same_whoever_is_drawn_with_it(folder) -> None:
+  pytest.importorskip("raywarp")
+  seen = {"sensor_name": "camera"}
+  varied = EventTermCfg(func=randomize_look, mode="reset", params=seen)
+  env = _make_env(folder, 12, foreground=None, ball=True, look=varied, turned=True)
+  env.reset(seed=0)
+  camera = env.scene["camera"]
+  together = camera.data.rgb.clone()
+
+  for robots in ([7], [11, 2, 5]):
+    alone = _draw_only(camera, robots)
+    others = [i for i in range(12) if i not in robots]
+    assert (alone[others] == 0).all()
+    assert (alone[robots].int() - together[robots].int()).abs().max() <= 1
+
+
+def test_few_images_cost_little(folder) -> None:
+  # In training robots start again at almost every step, and need an image at once.
+  env = _make_env(folder, 16)
+  env.reset(seed=0)
+  camera = env.scene["camera"]
+
+  def launches(robots: list[int]) -> int:
+    _draw_only(camera, robots)
+    wp.timing_begin(cuda_filter=wp.TIMING_KERNEL)
+    _draw_only(camera, robots)
+    return len(wp.timing_end(synchronize=True))
+
+  one, everyone = launches([3]), launches(list(range(16)))
+  assert one < 45
+  assert one < everyone / 3
 
 
 def test_reading_twice_shows_the_newest_pose(folder) -> None:

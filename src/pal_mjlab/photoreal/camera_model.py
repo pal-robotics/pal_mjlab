@@ -52,7 +52,7 @@ class CameraModel:
     linear: wp.array,
     velocity: wp.array | None,
     elapsed: torch.Tensor,
-    active: wp.array,
+    chosen: wp.array,
     out: wp.array,
   ) -> None:
     """Take a picture. It counts, for the next one and its noise, once it is kept.
@@ -63,12 +63,13 @@ class CameraModel:
         Without it nothing moves.
       elapsed: (num_envs,) seconds since the last picture. After infinitely many the
         exposure has settled, so that is how a new episode starts.
-      active: int32 (num_envs,); environments at 0 keep their picture and their exposure.
+      chosen: int32 (k,), the environments that take one. The others keep their picture and
+        their exposure.
       out: uint32 (num_envs, height, width), sRGB with red in the lowest byte.
     """
-    device, (num_envs, height, width) = linear.device, linear.shape
-    look = _Look()
-    look.exposure = self._expose(linear, elapsed, active)
+    device, (_, height, width) = linear.device, linear.shape
+    look, count = _Look(), len(chosen)
+    look.exposure = self._expose(linear, elapsed, chosen)
     look.balance = wp.from_torch(self.white_balance, dtype=wp.vec3)
     look.noise = wp.from_torch(self.noise, dtype=wp.vec2)
     look.tone, look.blur = wp.from_torch(self.tone), wp.from_torch(self.blur)
@@ -78,15 +79,15 @@ class CameraModel:
     )
     look.seed = self._seed
 
-    size = (min(_CHUNK, num_envs), height, width)
+    size = (min(_CHUNK, count), height, width)
     if velocity is None:
       velocity = wp.zeros((1, 1, 1), dtype=wp.vec2h, device=device)
     sharp = wp.empty(size, dtype=wp.vec3h, device=device)
-    for start in range(0, num_envs, _CHUNK):
-      shape = (min(_CHUNK, num_envs - start), height, width)
-      inputs = [linear, look, active, start]
+    for start in range(0, count, _CHUNK):
+      shape = (min(_CHUNK, count - start), height, width)
+      inputs = [linear, look, chosen, start]
       wp.launch(_blur, shape, inputs, [sharp], device=device)
-      inputs = [sharp, velocity, look, active, start]
+      inputs = [sharp, velocity, look, chosen, start]
       wp.launch(_develop, shape, inputs, [out], device=device)
 
   def keep(self, env_ids: torch.Tensor) -> None:
@@ -99,20 +100,20 @@ class CameraModel:
     self._count += env_ids
 
   def _expose(
-    self, linear: wp.array, elapsed: torch.Tensor, active: wp.array
+    self, linear: wp.array, elapsed: torch.Tensor, chosen: wp.array
   ) -> wp.array:
     """What to multiply the light with, float32 (num_envs,)."""
-    device, (num_envs, height, width) = linear.device, linear.shape
-    levels = wp.zeros((num_envs, _BINS), dtype=wp.int32, device=device)
-    every_other = (num_envs, (height + 1) // 2, (width + 1) // 2)
-    wp.launch(_measure_light, every_other, [linear, active], [levels], device=device)
-    wanted = wp.zeros(num_envs, dtype=wp.float32, device=device)
-    wp.launch(_meter, num_envs, [levels, self.MEAN], [wanted], device=device)
+    device, count = linear.device, len(chosen)
+    levels = wp.zeros((count, _BINS), dtype=wp.int32, device=device)
+    every_other = (count, (linear.shape[1] + 1) // 2, (linear.shape[2] + 1) // 2)
+    wp.launch(_measure_light, every_other, [linear, chosen], [levels], device=device)
+    wanted = wp.zeros(count, dtype=wp.float32, device=device)
+    wp.launch(_meter, count, [levels, self.MEAN], [wanted], device=device)
 
-    waited = 1 - torch.exp(-elapsed / _SETTLES)
-    stops = torch.log2(wp.to_torch(wanted) / self._gain) * waited
-    settled = self._gain * torch.exp2(stops)
-    self._next_gain = torch.where(wp.to_torch(active) != 0, settled, self._gain)
+    ids = wp.to_torch(chosen).long()
+    waited, before = 1 - torch.exp(-elapsed[ids] / _SETTLES), self._gain[ids]
+    stops = torch.log2(wp.to_torch(wanted) / before) * waited
+    self._next_gain = self._gain.index_copy(0, ids, before * torch.exp2(stops))
     gain = torch.where(self.automatic != 0, self._next_gain, 1.0)
     return wp.from_torch(gain * torch.exp2(self.exposure_bias))
 
@@ -134,17 +135,15 @@ class _Look:
 @wp.kernel
 def _measure_light(
   linear: wp.array3d[wp.vec3h],
-  active: wp.array[wp.int32],
+  chosen: wp.array[wp.int32],
   levels: wp.array2d[wp.int32],
 ):
-  i, row, column = wp.tid()
-  if active[i] == 0:
-    return
-  light = wp.vec3(linear[i, 2 * row, 2 * column])
+  k, row, column = wp.tid()
+  light = wp.vec3(linear[chosen[k], 2 * row, 2 * column])
   bright = wp.dot(light, wp.vec3(0.2126, 0.7152, 0.0722))
   stops = wp.log2(wp.max(bright, 1e-9)) - wp.float32(_DARKEST)
   level = wp.clamp(wp.int32(wp.floor(stops * wp.float32(_PER_STOP))), 0, _BINS - 1)
-  wp.atomic_add(levels, i, level, 1)
+  wp.atomic_add(levels, k, level, 1)
 
 
 @wp.kernel
@@ -172,15 +171,13 @@ def _meter(levels: wp.array2d[wp.int32], mean: wp.float32, gain: wp.array[wp.flo
 def _blur(
   linear: wp.array3d[wp.vec3h],
   look: _Look,
-  active: wp.array[wp.int32],
+  chosen: wp.array[wp.int32],
   start: wp.int32,
   out: wp.array3d[wp.vec3h],
 ):
   """What the lens does: a small Gaussian."""
   k, row, column = wp.tid()
-  i = start + k
-  if active[i] == 0:
-    return
+  i = chosen[start + k]
   if look.blur[i] <= 0.0:
     out[k, row, column] = linear[i, row, column]
     return
@@ -219,15 +216,13 @@ def _develop(
   light: wp.array3d[wp.vec3h],
   velocity: wp.array3d[wp.vec2h],
   look: _Look,
-  active: wp.array[wp.int32],
+  chosen: wp.array[wp.int32],
   start: wp.int32,
   out: wp.array3d[wp.uint32],
 ):
   """Smear by the motion, then expose, balance, add noise and pack."""
   k, row, column = wp.tid()
-  i = start + k
-  if active[i] == 0:
-    return
+  i = chosen[start + k]
   seen = wp.vec3(light[k, row, column])
   if look.time[i] > 0.0 and velocity.shape[2] == light.shape[2]:
     way = look.time[i] * wp.vec2(velocity[i, row, column])

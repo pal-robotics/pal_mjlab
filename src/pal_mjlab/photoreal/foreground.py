@@ -60,8 +60,8 @@ class Foreground(Protocol):
     """
     ...
 
-  def draw(self, active: wp.array) -> None:
-    """Draw the environments whose entry (int32) is not 0; the others keep their image."""
+  def draw(self, chosen: wp.array) -> None:
+    """Draw these environments, int32 (k,); the others keep their image."""
     ...
 
   def close(self) -> None:
@@ -70,14 +70,13 @@ class Foreground(Protocol):
 
 
 @wp.kernel
-def _list_active(active: wp.array[wp.int32], ids: wp.array[wp.int32]):
-  i = wp.tid()
-  ids[i] = wp.where(active[i] != 0, i, -1)
-
-
-@wp.kernel
-def _read_coverage(rgba: wp.array3d[wp.vec4ub], coverage: wp.array3d[wp.float32]):
-  i, y, x = wp.tid()
+def _read_coverage(
+  rgba: wp.array3d[wp.vec4ub],
+  chosen: wp.array[wp.int32],
+  coverage: wp.array3d[wp.float32],
+):
+  k, y, x = wp.tid()
+  i = chosen[k]
   coverage[i, y, x] = wp.float32(rgba[i, y, x][3]) / 255.0
 
 
@@ -301,11 +300,12 @@ class RaywarpForeground:
   def close(self) -> None:
     self._renderer.close()
 
-  def draw(self, active: wp.array) -> None:
+  def draw(self, chosen: wp.array) -> None:
     device = self._ids.device
-    wp.launch(_list_active, self._ids.shape, [active], [self._ids], device=device)
+    # raywarp would start afresh for a list of another length, so the rest of it is holes.
+    self._ids.fill_(-1)
+    wp.copy(self._ids, chosen, count=len(chosen))
     self._data.update()
     self._renderer.render(self._data, active=self._ids)
-    wp.launch(
-      _read_coverage, self._rgba.shape, [self._rgba], [self.coverage], device=device
-    )
+    size, inputs = (len(chosen), *self._rgba.shape[1:]), [self._rgba, chosen]
+    wp.launch(_read_coverage, size, inputs, [self.coverage], device=device)

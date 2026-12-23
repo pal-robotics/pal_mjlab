@@ -118,7 +118,6 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     scene = (mj_model, self._model, self._data)
     self._shadows = SceneShadows(*scene, *size)
     self._motion = PixelMotion(*scene, self.camera_id, *size)
-    self._active = wp.zeros(num_envs, dtype=wp.int32, device=device)
     # Seconds since the last image. Environments start, and restart, without one.
     self._age = torch.full((num_envs,), torch.inf, device=device)
     self._drawn = torch.zeros(num_envs, dtype=torch.bool, device=device)
@@ -237,16 +236,18 @@ class PhotorealCamera(Sensor[PhotorealImages]):
   def _compute_data(self) -> PhotorealImages:
     due = self._age >= self.cfg.period - self._half_step
     # mjlab reads every observation once before the first reset, only for its shape.
-    if self._started and due.any():
-      if (wp.to_torch(self.rooms.spot)[due] < 0).any():
+    ids = (due & self._started).nonzero()[:, 0]
+    if len(ids) > 0:
+      if (wp.to_torch(self.rooms.spot)[ids] < 0).any():
         raise RuntimeError(
           f"camera '{self.cfg.name}' has environments without a room: add randomize_look "
           "or randomize_room to the reset events, and reset them all after a swap"
         )
       self._place_now(torch.nonzero(due & self._to_place).flatten())
       self._light_now(torch.nonzero(due & self._to_light).flatten())
-      wp.to_torch(self._active)[:] = due.to(torch.int32)
-      self.foreground.draw(self._active)
+      # Every part works on these alone: resets bring a few images at almost every step.
+      chosen = wp.from_torch(ids.to(torch.int32))
+      self.foreground.draw(chosen)
       cameras, self.room_distance = draw_room(
         self.pool,
         self.rooms,
@@ -254,16 +255,16 @@ class PhotorealCamera(Sensor[PhotorealImages]):
         self._data.cam_xmat[:, self.camera_id],
         self._model.cam_fovy[:, self.camera_id],
         self.foreground,
-        self._active,
+        chosen,
         self._linear,
         shadows=self._shadows,
         peak=PEAK,
       )
       moves = None
       if (self.model.exposure_time > 0).any():
-        seen = (cameras, self.foreground, self.room_distance, self._active)
+        seen = (cameras, self.foreground, self.room_distance, chosen)
         moves = self._motion.measure(*seen)
-      self.model.expose(self._linear, moves, self._age, self._active, self._images)
+      self.model.expose(self._linear, moves, self._age, chosen, self._images)
       self._drawn |= due
     height, width = self._images.shape[1:]
     channels = wp.to_torch(self._images).view(torch.uint8)
