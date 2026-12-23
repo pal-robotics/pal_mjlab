@@ -178,7 +178,7 @@ class RaywarpForeground:
       hdr=rw.settings.FloatOutput(),
       depth=rw.settings.DepthOutput(convention="radial", miss="inf"),
       indirect=rw.settings.FloatOutput(dtype="float16"),
-      normal=rw.settings.NormalOutput(dtype="float16"),
+      normal=rw.settings.NormalOutput(frame="geometric", dtype="float16"),
       seg=rw.settings.IdOutput(),
     )
     settings = rw.RenderSettings().replace(rw.FAST)

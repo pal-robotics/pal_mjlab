@@ -259,7 +259,8 @@ def draw_room(
     wp.launch(_draw_room, out.shape, [*shown, *seen], [out], device=device)
     return cameras, ends
   shade = shadows.cast(pool, cameras, foreground, ends, active)
-  shaded = [shade, pool.light_table, foreground.distance, foreground.indirect]
+  lit = [foreground.distance, foreground.indirect, foreground.normal]
+  shaded = [shade, pool.light_table, *lit]
   inputs = [*shown, *seen, *shaded]
   wp.launch(_draw_shaded_room, out.shape, inputs, [out], device=device)
   return cameras, ends
@@ -701,9 +702,26 @@ def _draw_room(
 
 
 @wp.func
+def _height_over(
+  cameras: Cameras,
+  distance: wp.array3d[wp.float32],
+  normal: wp.vec3,
+  i: wp.int32,
+  row: wp.int32,
+  column: wp.int32,
+) -> wp.float32:
+  """How far along a normal the point is that a pixel shows, from the camera."""
+  x, y = wp.float32(column) + 0.5, wp.float32(row) + 0.5
+  ray = ray_in_room(cameras, i, x, y, distance.shape[2], distance.shape[1])
+  return distance[i, row, column] * wp.dot(normal, ray)
+
+
+@wp.func
 def _shade_at(
   shade: wp.array3d[wp.uint32],
+  cameras: Cameras,
   distance: wp.array3d[wp.float32],
+  normal: wp.vec3,
   what: wp.int32,
   i: wp.int32,
   row: wp.int32,
@@ -712,9 +730,14 @@ def _shade_at(
   """The shade on one of the surfaces of a pixel: see `SceneShadows.shade`.
 
   The mean over the pixels around it that show the same surface. Their rays cover all
-  directions in turn, in squares of 4 pixels.
+  directions in turn, in squares of 4 pixels. The same surface is what lies in its plane, or
+  at its distance where the normal (in the room) is not known, and is zero.
   """
   here = distance[i, row, column]
+  flat = wp.length_sq(normal) > 0.0 and wp.isfinite(here)
+  height = wp.float32(0.0)
+  if flat:
+    height = _height_over(cameras, distance, normal, i, row, column)
   total, weights = wp.vec3(0.0), wp.float32(0.0)
   for k in range(25):
     down, across = k // 5 - 2, k % 5 - 2
@@ -724,7 +747,11 @@ def _shade_at(
     packed = shade[i, y, x]
     if wp.int32(packed >> wp.uint32(24)) != what:
       continue
-    if here < NOWHERE and wp.abs(distance[i, y, x] - here) > 0.04 * here:
+    if flat:
+      other = _height_over(cameras, distance, normal, i, y, x)
+      if wp.abs(other - height) > 0.02:
+        continue
+    elif here < NOWHERE and wp.abs(distance[i, y, x] - here) > 0.04 * here:
       continue
     weight = wp.where(wp.abs(down) == 2, 0.5, 1.0) * wp.where(
       wp.abs(across) == 2, 0.5, 1.0
@@ -757,6 +784,7 @@ def _draw_shaded_room(
   lights: RoomLights,
   distance: wp.array3d[wp.float32],
   indirect: wp.array3d[wp.vec3h],
+  normal: wp.array3d[wp.vec3h],
   out: wp.array3d[wp.vec3h],
 ):
   i, row, column = wp.tid()
@@ -766,12 +794,14 @@ def _draw_shaded_room(
   covered = coverage[i, row, column]
   spot = cameras.spot[i]
   if covered > 0.0 and spot >= 0:
-    arrives = _shade_at(shade, distance, 1, i, row, column)[0]
+    into_room = wp.quat_from_axis_angle(wp.vec3(0.0, 0.0, 1.0), cameras.yaw[i])
+    faces = wp.quat_rotate(into_room, wp.vec3(normal[i, row, column]))
+    arrives = _shade_at(shade, cameras, distance, faces, 1, i, row, column)[0]
     lost = (1.0 - arrives) * covered * wp.vec3(indirect[i, row, column])
     light = wp.max(light - lost, arrives * light)
   if covered < 1.0 and spot >= 0:
     room = _room_light(images, cameras, ends, samples, peak, i, row, column)
-    found = _shade_at(shade, ends, 2, i, row, column)
+    found = _shade_at(shade, cameras, ends, wp.vec3(0.0), 2, i, row, column)
     rest, main = lights.rest[spot], lights.main[spot]
     for k in range(3):
       whole_light = rest[k] + found[2] * main[k]

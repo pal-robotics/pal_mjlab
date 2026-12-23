@@ -68,10 +68,22 @@ def _to_the_window(pool: RoomPool) -> float:
   return float(np.arctan2(y, x) - np.pi / 2)
 
 
-def _draw(pool: RoomPool, add_geoms, yaw=0.0, num_envs=1) -> SimpleNamespace:
+def _draw(
+  pool: RoomPool, add_geoms, yaw=0.0, num_envs=1, bumpy=False
+) -> SimpleNamespace:
   """The same images without and with shade, and what their pixels show."""
   spec = mujoco.MjSpec()
-  spec.add_material(name="matt", rgba=[1, 1, 1, 1], roughness=1, metallic=0, specular=0)
+  matt = spec.add_material(
+    name="matt", rgba=[1] * 4, roughness=1, metallic=0, specular=0
+  )
+  if bumpy:
+    slope = np.sin(np.linspace(0, 8 * np.pi, 64, endpoint=False))[None].repeat(64, 0)
+    bumps = np.stack([0.8 * slope, 0 * slope, np.sqrt(1 - 0.64 * slope**2)], -1)
+    texture = spec.add_texture(
+      name="bumps", type=mujoco.mjtTexture.mjTEXTURE_2D, width=64, height=64, nchannel=3
+    )
+    texture.data = np.uint8(127.5 * (bumps + 1)).tobytes()
+    matt.textures[mujoco.mjtTextureRole.mjTEXROLE_NORMAL] = "bumps"
   add_geoms(spec.worldbody)
   # Something to draw, behind the camera.
   spec.worldbody.add_geom(type=BOX, size=[0.1] * 3, pos=[-9, 0, 0.1])
@@ -108,6 +120,7 @@ def _draw(pool: RoomPool, add_geoms, yaw=0.0, num_envs=1) -> SimpleNamespace:
     factor=after.sum(-1) / np.maximum(before.sum(-1), 1e-6),
     coverage=foreground.coverage.numpy(),
     geom=foreground.geom.numpy(),
+    normal=foreground.normal.numpy().astype(np.float32),
   )
 
 
@@ -156,6 +169,32 @@ def test_nothing_changes_without_a_table(pool) -> None:
 
   assert image.before.std() > 0.05
   assert np.array_equal(image.before, image.after)
+
+
+def test_no_speckles_on_a_side_seen_from_the_edge(evening) -> None:
+  turn = np.radians(5) / 2
+
+  def box(body) -> None:  # its left side is long, narrow and slanted in the image
+    quat = [np.cos(turn), 0, 0, np.sin(turn)]
+    body.add_geom(type=BOX, size=[0.3, 0.1, 0.15], pos=[0.95, -0.18, 0.65], quat=quat)
+    body.add_geom(type=BOX, size=[0.6, 0.6, 0.02], pos=[1.2, 0, 0.48])
+
+  image = _draw(evening, box)
+  side = (image.coverage[0] == 1) & (image.normal[0, ..., 1] > 0.95)
+  inside = side[1:-1] & side[2:] & side[:-2]
+  factor = image.factor[0]
+  jumps = np.abs(factor[1:-1] - (factor[2:] + factor[:-2]) / 2)[inside]
+
+  assert inside.sum() > 300
+  assert jumps.max() < 0.05
+
+
+def test_a_bumpy_surface_does_not_shade_itself(evening) -> None:
+  image = _draw(evening, _table, bumpy=True)
+  top = (image.coverage[0] == 1) & (image.normal[0, ..., 2] > 0.99)
+
+  assert top.sum() > 1000
+  assert image.factor[0][top].min() > 0.99
 
 
 def test_no_speckles_away_from_a_box_on_the_floor(evening) -> None:
