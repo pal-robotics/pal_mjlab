@@ -115,6 +115,18 @@ def test_no_box_starts_inside_something(env, library, kind) -> None:
   assert not (robot & torch.isin(geoms, things).any(1)).any()
 
 
+def test_a_box_against_a_leg_is_noticed(maker) -> None:
+  """The legs' own shapes touch each other and the ground, which is no reason to stop."""
+  env, robot = maker.env, maker.robot
+  maker._stand(robot.data.default_joint_pos)
+  assert not maker._touches().any()
+  knee = robot.find_bodies("leg_left_femur_link")[0]
+  pose = robot.data.body_link_pose_w[:, knee].squeeze(1)
+  maker.box.write_root_link_pose_to_sim(pose[:8], maker.everyone[:8])
+  env.sim.forward()
+  assert maker._touches().nonzero()[:, 0].tolist() == list(range(8))
+
+
 def test_no_box_hangs_beside_the_table(env, library) -> None:
   """Between the robot and the table there is room for a hand, under the table's top."""
   _start_all(env, library, "in_hand")

@@ -258,15 +258,12 @@ class GraspMaker:
       env.sim.data.qpos[:, place[0]] = ahead
       env.sim.data.qpos[:, place[1]] = env.scene.env_origins[:, 1] + number
       env.sim.data.qpos[:, place[2]] = 0.1
-    self.robot.write_root_state_to_sim(self._default_root())
+    root = self.robot.data.default_root_state.clone()
+    root[:, :3] += env.scene.env_origins
+    self.robot.write_root_state_to_sim(root)
     self.robot.write_joint_state_to_sim(joints, torch.zeros_like(joints))
     env.action_manager.reset(everyone)
     env.sim.forward()
-
-  def _default_root(self) -> torch.Tensor:
-    root = self.robot.data.default_root_state.clone()
-    root[:, :3] += self.env.scene.env_origins
-    return root
 
   def _put_in_hand(self, side: torch.Tensor) -> None:
     """Between the open fingers: a short side across them, the long side in any turn.
@@ -389,25 +386,27 @@ class GraspMaker:
     return upright & slow & (height > 0.85) & (height < 0.96)
 
   def _sort_geoms(self) -> None:
-    """Number what may touch what: ground and legs, the rest of the robot, its left and its
-    right gripper, the box, the table and the crates."""
-    env = self.env
-    count = env.sim.mj_model.ngeom
-    self._part = torch.zeros(count, dtype=torch.long, device=env.device)
+    """Number the parts of the scene, and note which of them may touch each other."""
+    env, robot = self.env, self.robot
+    ground, legs, body, left, right, box, table, crate = range(8)
+    self._part = torch.full((env.sim.mj_model.ngeom,), ground, device=env.device)
+    self._part[robot.indexing.geom_ids] = body
     for part, names in (
-      (1, ".*"),
-      (0, ".*(leg|foot).*"),
-      (2, ".*gripper_left.*"),
-      (3, ".*gripper_right.*"),
+      (legs, ".*(leg|foot).*"),
+      (left, ".*gripper_left.*"),
+      (right, ".*gripper_right.*"),
     ):
-      geoms = self.robot.find_geoms(names)[0]
-      self._part[self.robot.indexing.geom_ids[geoms]] = part
-    for part, entities in ((4, ("box",)), (5, ("table",)), (6, CRATE_ENTITIES)):
-      for name in entities:
-        self._part[env.scene[name].indexing.geom_ids] = part
-    self._may_touch = torch.eye(7, dtype=torch.bool, device=env.device)
-    self._may_touch[1, 1] = False
-    for one, other in ((0, 4), (0, 5), (0, 6), (5, 6), (2, 4), (3, 4)):
+      self._part[robot.indexing.geom_ids[robot.find_geoms(names)[0]]] = part
+    for name in ("box", "table", *CRATE_ENTITIES):
+      part = {"box": box, "table": table}.get(name, crate)
+      self._part[env.scene[name].indexing.geom_ids] = part
+    # While it is not in use, everything lies on the ground.
+    pairs = [(ground, part) for part in (legs, box, table, crate)]
+    # The shapes of the legs overlap, and those of the fingers of one gripper meet.
+    pairs += [(legs, legs), (left, left), (right, right)]
+    pairs += [(left, box), (right, box), (table, crate)]
+    self._may_touch = torch.zeros((8, 8), dtype=torch.bool, device=env.device)
+    for one, other in pairs:
       self._may_touch[one, other] = self._may_touch[other, one] = True
 
   def _touches(self) -> torch.Tensor:
