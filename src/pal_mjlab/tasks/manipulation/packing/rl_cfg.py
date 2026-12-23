@@ -1,6 +1,8 @@
-"""PPO for the packing task with the true state, as in mjlab's cube task."""
+"""PPO for the packing task: with the true state, as in mjlab's cube task, and from images."""
 
 from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
+
+from pal_mjlab.tasks.manipulation.rl.image_ppo import ImagePolicyCfg, ImagePpoCfg
 
 
 def packing_state_ppo_cfg() -> RslRlOnPolicyRunnerCfg:
@@ -35,5 +37,22 @@ def packing_state_ppo_cfg() -> RslRlOnPolicyRunnerCfg:
     upload_model=False,
     save_interval=100,
     num_steps_per_env=24,
+    max_iterations=20_000,
+  )
+
+
+def packing_camera_ppo_cfg() -> ImagePolicyCfg:
+  true_state = packing_state_ppo_cfg().algorithm
+  return ImagePolicyCfg(
+    algorithm=ImagePpoCfg(
+      gamma=true_state.gamma,
+      lam=true_state.lam,
+      entropy_coef=true_state.entropy_coef,
+      where_points={"box": 0, "crate": 3},
+    ),
+    experiment_name="packing_camera",
+    logger="tensorboard",
+    upload_model=False,
+    save_interval=50,
     max_iterations=20_000,
   )

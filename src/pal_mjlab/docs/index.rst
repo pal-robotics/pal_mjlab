@@ -52,3 +52,4 @@ Watch Kangaroo walking outdoor with a locomotion policy trained in ``pal_mjlab``
    kangaroo/tasks/task_velocity
    kangaroo/tasks/task_imitation
    kangaroo/tasks/task_reaching
+   kangaroo/tasks/task_packing

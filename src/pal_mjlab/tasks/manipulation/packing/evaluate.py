@@ -21,6 +21,11 @@ from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from tensordict import TensorDict
 
 from pal_mjlab.tasks.manipulation.packing import TASK
+from pal_mjlab.tasks.manipulation.packing.camera import (
+  CAMERA,
+  PackingCamera,
+  PackingCameraCfg,
+)
 from pal_mjlab.tasks.manipulation.packing.progress import STAGES, stages
 from pal_mjlab.tasks.manipulation.packing.scene import CRATE_HEIGHTS
 
@@ -54,6 +59,8 @@ class EvaluateCfg:
   controller: str = "wbc_v2009"
   """Its name, or its folder."""
   task: str = TASK
+  rooms: Path | None = None
+  """A list of rooms, for a task with a camera. By default those of the training."""
   seed: int = 0
   device: str = "cuda:0"
 
@@ -102,6 +109,9 @@ def _run_batch(env: ManagerBasedRlEnv, policy: Policy, film: Film | None) -> Epi
   layout = env.extras["packing"]
   crate, box_long = layout["crate"].cpu(), 2 * layout["box_half"][:, 0].cpu()
   place = (env.scene["box"].data.root_link_pos_w - env.scene.env_origins)[:, :2].cpu()
+  # A policy may remember what it saw. mjlab's own policies all have a `reset`.
+  forget = getattr(policy, "reset", lambda dones=None: None)
+  forget()
   reached = torch.zeros(
     (env.num_envs, len(STAGES)), dtype=torch.bool, device=env.device
   )
@@ -115,6 +125,7 @@ def _run_batch(env: ManagerBasedRlEnv, policy: Policy, film: Film | None) -> Epi
       break
     observations = TensorDict(dict(env.obs_buf), batch_size=[env.num_envs])
     env.step(policy(observations))
+    forget(env.termination_manager.dones)
     ended = env.termination_manager.dones & running
     # The furthest stage: the number of the last one that was reached, plus one.
     ranks = torch.arange(1, len(STAGES) + 1, device=env.device)
@@ -198,9 +209,14 @@ def report(episodes: Episodes) -> str:
 
 
 class Film:
-  """Keeps how the first batch moves, to draw 8 successes and 8 failures afterwards."""
+  """Keeps how the first batch moves, to draw 8 successes and 8 failures afterwards.
+
+  If there is a camera, its pictures are shown in the corner. As they take 10 MB each time,
+  only the first robots are then filmed.
+  """
 
   _STATE = ("qpos", "mocap_pos", "mocap_quat")
+  _ROBOTS_WITH_PICTURES = 128
 
   def __init__(self, env: ManagerBasedRlEnv) -> None:
     self.model = copy.copy(env.sim.mj_model)
@@ -211,6 +227,9 @@ class Film:
     self._sizes: dict[str, np.ndarray] = {}
     self._last: dict[str, torch.Tensor] = {}
     self._frames: list[dict[str, np.ndarray]] = []
+    self._camera: PackingCamera | None = env.scene.sensors.get(CAMERA)
+    self._pictures: list[np.ndarray] = []
+    self._picture_of_frame: list[int] = []
 
   def take(self, env: ManagerBasedRlEnv, running: torch.Tensor) -> None:
     """Every other step. Robots whose episode is over stay as they were."""
@@ -222,14 +241,27 @@ class Film:
       for name, last in self._last.items():
         last[running] = getattr(env.sim.data, name)[running]
       self._frames.append({n: last.cpu().numpy() for n, last in self._last.items()})
+      self._take_pictures(running)
     self._steps += 1
+
+  def _take_pictures(self, running: torch.Tensor) -> None:
+    if self._camera is None:
+      return
+    pictures = self._camera.data.rgb[: self._ROBOTS_WITH_PICTURES].cpu().numpy()
+    if self._pictures:
+      over = ~running[: len(pictures)].cpu().numpy()
+      pictures[over] = self._pictures[-1][over]
+    if not self._pictures or not np.array_equal(pictures, self._pictures[-1]):
+      self._pictures.append(pictures)
+    self._picture_of_frame.append(len(self._pictures) - 1)
 
   def save(self, path: Path, size: tuple[int, int] = (360, 270)) -> None:
     """Successes in the left half, failures in the right one."""
     from moviepy import ImageSequenceClip
     from PIL import Image, ImageDraw
 
-    packed = self.endings == ENDINGS.index("packed")
+    filmed = self.endings[: len(self._pictures[0])] if self._pictures else self.endings
+    packed = filmed == ENDINGS.index("packed")
     halves = [which.nonzero()[:8, 0].tolist() for which in (packed, ~packed)]
     width, height = size
     model, data = self.model, mujoco.MjData(self.model)
@@ -241,7 +273,7 @@ class Film:
     renderer, camera = mujoco.Renderer(model, height, width), mujoco.MjvCamera()
     camera.distance, camera.azimuth, camera.elevation = 1.9, 145, -28
     images = []
-    for frame in self._frames:
+    for number, frame in enumerate(self._frames):
       sheet = Image.new("RGB", (4 * width, 4 * height))
       for half, robots in enumerate(halves):
         for place, robot in enumerate(robots):
@@ -253,6 +285,10 @@ class Film:
           camera.lookat[:] = self.origins[robot] + (0.4, 0, 0.95)
           renderer.update_scene(data, camera)
           tile = Image.fromarray(renderer.render())
+          if self._pictures:
+            seen = self._pictures[self._picture_of_frame[number]][robot]
+            corner = Image.fromarray(seen).resize((width // 2, width * 120 // 424))
+            tile.paste(corner, (width - corner.width, 0))
           label = ENDINGS[int(self.endings[robot])]
           ImageDraw.Draw(tile).text((6, 4), label, fill="white" if half else "lime")
           column = 2 * half + place % 2
@@ -277,6 +313,11 @@ def main(cfg: EvaluateCfg) -> None:
   env_cfg = load_env_cfg(cfg.task, play=True)
   env_cfg.scene.num_envs = min(cfg.robots, cfg.episodes)
   env_cfg.actions["upper_body"].controller = cfg.controller
+  if cfg.rooms is not None:
+    cameras = [s for s in env_cfg.scene.sensors if isinstance(s, PackingCameraCfg)]
+    if not cameras:
+      raise ValueError(f"{cfg.task} has no camera to show rooms to")
+    cameras[0].rooms = str(cfg.rooms)
   env = ManagerBasedRlEnv(env_cfg, cfg.device)
   policy = load_policy(env, cfg.task, cfg.checkpoint, cfg.device)
   film = Film(env)

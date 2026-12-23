@@ -31,6 +31,12 @@ from pal_mjlab.tasks.manipulation.mdp.actions import (
   action_target,
 )
 from pal_mjlab.tasks.manipulation.packing import observations as seen
+from pal_mjlab.tasks.manipulation.packing.camera import (
+  PackingCameraCfg,
+  Patches,
+  image_is_new,
+  look_events,
+)
 from pal_mjlab.tasks.manipulation.packing.progress import (
   IN_VIEW_WEIGHT,
   STAGES,
@@ -205,3 +211,30 @@ def packing_env_cfg(
     decimation=4,
     episode_length_s=10.0,
   )
+
+
+def packing_camera_env_cfg(
+  num_envs: int = 1,
+  starts: str | None = None,
+  play: bool = False,
+  rooms: str = "",
+  textures: str = "",
+  backbone: str = "",
+) -> ManagerBasedRlEnvCfg:
+  """The same task from images. What differs is only what the policy gets.
+
+  The three folders are described in `PackingCameraCfg` and `Patches`. Without them, they are
+  looked for under the folder in the environment variable PAL_PHOTOREAL_DATA. `play` allows
+  the rooms that are kept for testing.
+  """
+  cfg = packing_env_cfg(num_envs, starts, play)
+  camera = PackingCameraCfg(rooms=rooms, textures=textures, for_testing=play)
+  cfg.scene.sensors = (*cfg.scene.sensors, camera)
+  cfg.events |= look_events()
+  del cfg.observations["state"]
+  patches = ObservationTermCfg(func=Patches, params={"backbone": backbone})
+  cfg.observations["patches"] = ObservationGroupCfg({"patches": patches})
+  cfg.observations["fresh"] = ObservationGroupCfg(
+    {"fresh": ObservationTermCfg(func=image_is_new)}
+  )
+  return cfg
