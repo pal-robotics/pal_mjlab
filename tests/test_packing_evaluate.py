@@ -1,5 +1,7 @@
 """How a packing policy is judged."""
 
+from pathlib import Path
+
 import pytest
 import torch
 from conftest import get_test_device
@@ -10,7 +12,9 @@ from pal_mjlab.tasks.manipulation.packing import TASK
 from pal_mjlab.tasks.manipulation.packing.evaluate import (
   ENDINGS,
   Episodes,
+  EvaluateCfg,
   interval,
+  judged_env_cfg,
   run_episodes,
   table_of,
 )
@@ -41,6 +45,15 @@ def test_it_is_judged_from_real_starts_only(env, monkeypatch) -> None:
   assert not episodes.success.any()
   assert {ENDINGS[number] for number in episodes.ending.tolist()} == {"never touched"}
   assert (episodes.crate.bincount(minlength=4) > 0).sum() >= 2
+
+
+def test_it_is_judged_with_the_noise_of_the_training() -> None:
+  cfg = judged_env_cfg(EvaluateCfg(Path("model.pt"), episodes=20))
+  assert cfg.observations["own"].enable_corruption
+  assert cfg.events["starts"].params["library"] == ""
+  assert cfg.scene.num_envs == 20
+  cfg = judged_env_cfg(EvaluateCfg(Path("model.pt"), noise=False))
+  assert not cfg.observations["own"].enable_corruption
 
 
 def test_interval_of_a_share() -> None:

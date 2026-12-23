@@ -15,7 +15,7 @@ import mujoco
 import numpy as np
 import torch
 import tyro
-from mjlab.envs import ManagerBasedRlEnv
+from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from tensordict import TensorDict
@@ -59,6 +59,8 @@ class EvaluateCfg:
   """An mp4 of 8 successes and 8 failures. By default it is put beside the checkpoint."""
   controller: str = "wbc_v2009"
   """Its name, or its folder."""
+  noise: bool = True
+  """The sensor noise of the training."""
   task: str = TASK
   rooms: Path | None = None
   """A list of rooms, for a task with a camera. By default those of the training."""
@@ -310,16 +312,22 @@ def load_policy(
   return runner.get_inference_policy(device=device)
 
 
-def main(cfg: EvaluateCfg) -> None:
+def judged_env_cfg(cfg: EvaluateCfg) -> ManagerBasedRlEnvCfg:
+  """The task from the real start, with the noise that the policy was trained with."""
   env_cfg = load_env_cfg(cfg.task, play=True)
   env_cfg.scene.num_envs = min(cfg.robots, cfg.episodes)
+  env_cfg.observations["own"].enable_corruption = cfg.noise
   env_cfg.actions["upper_body"].controller = cfg.controller
   if cfg.rooms is not None:
     cameras = [s for s in env_cfg.scene.sensors if isinstance(s, PackingCameraCfg)]
     if not cameras:
       raise ValueError(f"{cfg.task} has no camera to show rooms to")
     cameras[0].rooms = str(cfg.rooms)
-  env = ManagerBasedRlEnv(env_cfg, cfg.device)
+  return env_cfg
+
+
+def main(cfg: EvaluateCfg) -> None:
+  env = ManagerBasedRlEnv(judged_env_cfg(cfg), cfg.device)
   policy = load_policy(env, cfg.task, cfg.checkpoint, cfg.device)
   film = Film(env)
   episodes = run_episodes(env, policy, cfg.episodes, cfg.seed, film)
