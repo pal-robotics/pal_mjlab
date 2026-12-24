@@ -211,7 +211,8 @@ def get_kangaroo_full_spec() -> mujoco.MjSpec:
 
 def _joint_names() -> set[str]:
   """The joints the model has: with 4-DoF arms, not all those of the MJCF."""
-  return {joint.name for joint in get_kangaroo_full_spec().joints}
+  spec = get_kangaroo_full_spec()  # held, or MuJoCo frees it while its joints are read
+  return {joint.name for joint in spec.joints}
 
 
 ##
