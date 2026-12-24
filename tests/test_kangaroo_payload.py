@@ -10,7 +10,7 @@ from mjlab.utils.lab_api.math import quat_apply_inverse
 from pal_mjlab.robots import get_kangaroo_payload_spec
 
 TASK = "Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated"
-MAX_BOX_MASS = 3.0
+MAX_BOX_MASS = 5.0
 
 
 def test_payload_bodies_sit_at_ee_weight_sites():
@@ -52,21 +52,45 @@ def _payload_masses(env: ManagerBasedRlEnv) -> torch.Tensor:
   return env.sim.model.body_mass[:, robot.indexing.body_ids[local_ids]]
 
 
-def test_payload_mass_changes_within_episode():
-  """Picking up / putting down the box mid-episode is trained via an interval event."""
+def test_payload_box_is_often_absent():
+  """Walking without a box (mass exactly 0) is a large share of the training."""
   cfg = load_env_cfg(TASK)
-  cfg.scene.num_envs = 16
+  cfg.scene.num_envs = 256
   env = ManagerBasedRlEnv(cfg, device=get_test_device())
   try:
     env.reset()
-    before = _payload_masses(env).clone()
+    total = _payload_masses(env).sum(dim=-1)
+    empty = (total == 0.0).float().mean().item()
+    assert 0.25 < empty < 0.55, empty
+    assert total.max() > 0.8 * MAX_BOX_MASS  # Heavier boxes than the real 3 kg.
+  finally:
+    env.close()
+
+
+def test_pick_place_happens_only_in_standing_envs():
+  """Mid-episode box changes and arm motions only happen while told to stand."""
+  cfg = load_env_cfg(TASK)
+  cfg.scene.num_envs = 64
+  env = ManagerBasedRlEnv(cfg, device=get_test_device())
+  try:
+    env.reset()
+    standing = torch.arange(env.num_envs, device=env.device) % 2 == 0
+    env.command_manager.get_term("twist").is_standing_env[:] = standing
+    arm = env.action_manager.get_term("arm_hold")
+    mass_before = _payload_masses(env).clone()
+    target_before = arm._target.clone()
+
     # A dt longer than the max interval triggers the event in every env.
     env.event_manager.apply(mode="interval", dt=100.0)
-    after = _payload_masses(env)
+    mass_after = _payload_masses(env)
 
-    assert not torch.allclose(before, after)
-    torch.testing.assert_close(after[:, 0], after[:, 1])
-    total = after.sum(dim=-1)
+    torch.testing.assert_close(mass_after[~standing], mass_before[~standing])
+    torch.testing.assert_close(arm._target[~standing], target_before[~standing])
+    assert not torch.allclose(mass_after[standing], mass_before[standing])
+    changed = (arm._target[standing] != target_before[standing]).any(dim=-1)
+    assert changed.all()  # Every pick / place moves the arms.
+    torch.testing.assert_close(mass_after[:, 0], mass_after[:, 1])
+    total = mass_after.sum(dim=-1)
     assert (total >= 0.0).all() and (total <= MAX_BOX_MASS).all()
   finally:
     env.close()

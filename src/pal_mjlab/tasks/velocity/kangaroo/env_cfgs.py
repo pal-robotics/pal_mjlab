@@ -846,13 +846,14 @@ def pal_kangaroo_grippers_leg_and_pelvis_control_only_rough_env_cfg(
 def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  """Flat Leg-Pelvis task where the hands carry a box of 0 to 3 kg.
+  """Flat Leg-Pelvis task where the hands may carry a box of up to 5 kg.
 
   The box is modelled by the ``payload_left``/``payload_right`` point masses at
-  the ``ee_*`` sites; its mass is re-sampled every episode and every 3-8 s within it (pick-up / put-down), split equally
-  between the hands. The total mass is observed by the critic exactly and by
-  the actor with noise, so on hardware an approximate value (0 without box) is
-  enough.
+  the ``ee_weight_*`` sites, split equally between the hands. Its mass is 0 kg
+  (no box) 40% of the time and otherwise 0-5 kg, re-sampled every episode and on
+  pick-up / put-down while standing, which also moves the arms to a new pose.
+  The total mass is observed by the critic exactly and by the actor with noise,
+  so on hardware an approximate value (0 without box) is enough.
   """
   cfg = pal_kangaroo_flat_env_cfg(play)
   cfg.scene.entities = {"robot": get_kangaroo_payload_robot_cfg()}
@@ -860,23 +861,30 @@ def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
 
   payload_cfg = SceneEntityCfg("robot", body_names=("payload_.*",))
   # Point masses at the COM, so leaving the inertia untouched is correct.
+  payload_params = {
+    "asset_cfg": payload_cfg,
+    "mass_range": (0.0, 5.0),  # Real box is 3 kg; train heavier for robustness.
+    "empty_prob": 0.4,  # Much of the mission is walking without a box.
+  }
   cfg.events["payload_mass"] = EventTermCfg(
-    mode="reset",
-    func=dr.body_mass,
-    params={
-      "asset_cfg": payload_cfg,
-      "operation": "abs",
-      "ranges": (0.0, 2.5),  # Per hand: a 0-5 kg box.
-      "shared_random": True,  # Same mass in both hands.
-    },
+    mode="reset", func=mdp.randomize_payload, params=payload_params
   )
-  # Re-sample mid-episode so the policy also learns sudden pick-up / put-down
-  # of the box, not only a mass fixed from the start of the episode.
+  # Pick-up / put-down while standing: change the box and move the arms to a new
+  # pose (scripted arm controller on the robot). The twist command resamples
+  # every 3-8 s, so a 2-5 s interval gives about one change per standing period.
   cfg.events["payload_mass_change"] = EventTermCfg(
     mode="interval",
-    interval_range_s=(3.0, 8.0),
-    func=dr.body_mass,
-    params=dict(cfg.events["payload_mass"].params),
+    interval_range_s=(2.0, 5.0),
+    func=mdp.randomize_payload,
+    params={
+      **payload_params,
+      "standing_command_name": "twist",
+      "arm_action_name": "arm_hold",
+      "arm_offset_ranges": {
+        r"arm_.*_2_joint": (-0.3, 0.3),  # Same ranges as the arm reset events.
+        r"arm_.*_4_joint": (-0.3, 1.0),
+      },
+    },
   )
   cfg.observations["actor"].terms["payload_mass"] = ObservationTermCfg(
     func=mdp.body_mass_sum,
