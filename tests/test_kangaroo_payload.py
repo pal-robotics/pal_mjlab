@@ -70,3 +70,10 @@ def test_payload_mass_changes_within_episode():
   finally:
     env.close()
 
+
+def test_arm_reset_offsets_cross_default_pose():
+  """The deployed default arm pose must lie inside the randomized reset range."""
+  cfg = load_env_cfg(TASK)
+  for name in ("reset_arm_joints", "reset_arm_2_joints"):
+    low, high = cfg.events[name].params["position_range"]
+    assert low < 0.0 < high, name

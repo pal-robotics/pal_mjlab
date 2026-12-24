@@ -920,7 +920,7 @@ def _leg_and_pelvis_control_only(
     func=mdp.reset_joints_by_offset,
     mode="reset",
     params={
-      "position_range": (0.3, 1.0),
+      "position_range": (-0.3, 1.0),  # Includes the default (deployed) pose.
       "velocity_range": (-0.05, 0.05),
       "asset_cfg": SceneEntityCfg("robot", joint_names=(r"arm_.*4.*",)),
     },
@@ -929,7 +929,7 @@ def _leg_and_pelvis_control_only(
     func=mdp.reset_joints_by_offset,
     mode="reset",
     params={
-      "position_range": (0.0, 0.3),
+      "position_range": (-0.3, 0.3),  # Includes the default (deployed) pose.
       "velocity_range": (-0.05, 0.05),
       "asset_cfg": SceneEntityCfg("robot", joint_names=(r"arm_.*2.*",)),
     },
