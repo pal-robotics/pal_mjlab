@@ -869,6 +869,18 @@ def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
   cfg.events["payload_mass"] = EventTermCfg(
     mode="reset", func=mdp.randomize_payload, params=payload_params
   )
+  # Box size / grip differ: shift each hand's mass independently (the arm_4 link
+  # frames are mirrored, so a shared local offset would not be symmetric).
+  cfg.events["payload_com"] = EventTermCfg(
+    mode="reset",
+    func=dr.body_com_offset,
+    params={
+      "asset_cfg": payload_cfg,
+      "operation": "add",
+      "ranges": {0: (-0.05, 0.05), 1: (-0.05, 0.05), 2: (-0.05, 0.05)},
+      "shared_random": False,
+    },
+  )
   # Pick-up / put-down while standing: change the box and move the arms to a new
   # pose (scripted arm controller on the robot). The twist command resamples
   # every 3-8 s, so a 2-5 s interval gives about one change per standing period.

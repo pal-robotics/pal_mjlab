@@ -169,3 +169,22 @@ def test_payload_com_sits_at_payload_body():
     np.testing.assert_allclose(env.sim.mj_model.body_ipos[ids.cpu().numpy()], 0.0)
   finally:
     env.close()
+
+
+def test_payload_com_is_randomized_per_hand():
+  """Box size / grip varies: each hand's payload COM moves up to 5 cm, per reset."""
+  cfg = load_env_cfg(TASK)
+  cfg.scene.num_envs = 16
+  env = ManagerBasedRlEnv(cfg, device=get_test_device())
+  try:
+    robot = env.scene["robot"]
+    local_ids, _ = robot.find_bodies(("payload_left", "payload_right"))
+    ids = robot.indexing.body_ids[local_ids]
+    for _ in range(3):  # Offsets must not accumulate over resets.
+      env.reset()
+      ipos = env.sim.model.body_ipos[:, ids]
+      assert ipos.abs().max() <= 0.05 + 1e-6
+    assert ipos.std(dim=0).min() > 0.0  # Varies per env, on every axis.
+    assert not torch.allclose(ipos[:, 0], ipos[:, 1])  # Independent per hand.
+  finally:
+    env.close()
