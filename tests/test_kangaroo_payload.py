@@ -98,3 +98,31 @@ def test_payload_is_centred_at_default_arm_pose():
     torch.testing.assert_close(left, mirrored_right, atol=2e-3, rtol=0.0)
   finally:
     env.close()
+
+
+def test_arm_hold_ramps_to_new_target():
+  """A new arm target is reached at a bounded joint speed, like a scripted arm motion."""
+  cfg = load_env_cfg(TASK)
+  cfg.scene.num_envs = 2
+  env = ManagerBasedRlEnv(cfg, device=get_test_device())
+  try:
+    env.reset()
+    arm = env.action_manager.get_term("arm_hold")
+    start = arm.hold_pos.clone()
+    target = start.clone()
+    target[0] += 1.0
+    arm.set_target(torch.tensor([0], device=env.device), target[[0]])
+
+    zero_action = torch.zeros(2, env.action_manager.total_action_dim, device=env.device)
+    env.step(zero_action)
+    max_step = arm.cfg.max_joint_vel * env.step_dt
+    step = (arm.hold_pos - start).abs()
+    assert step[0].max() > 0.0
+    assert step[0].max() <= max_step + 1e-6
+    torch.testing.assert_close(arm.hold_pos[1], start[1])  # Other env untouched.
+
+    for _ in range(int(1.0 / max_step) + 2):
+      env.step(zero_action)
+    torch.testing.assert_close(arm.hold_pos[0], target[0])
+  finally:
+    env.close()

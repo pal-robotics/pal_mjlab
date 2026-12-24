@@ -951,7 +951,10 @@ def _leg_and_pelvis_control_only(
   # )
 
   # Hold the arms (not driven by the policy) at their default pose.
-  cfg.actions["arm_hold"] = mdp.HoldDefaultJointPosActionCfg(joint_names=(r"arm_.*",))
+  cfg.actions["arm_hold"] = mdp.HoldDefaultJointPosActionCfg(
+    joint_names=(r"arm_.*",),
+    max_joint_vel=1.0,  # Speed of the scripted pick / place arm motions.
+  )
 
   # cfg.actions["arm_left_action"] = mdp.PolicyIndependentDifferentialIKActionCfg(
   #   entity_name="robot",
