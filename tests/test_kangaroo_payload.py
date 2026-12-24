@@ -12,12 +12,12 @@ TASK = "Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated"
 MAX_BOX_MASS = 3.0
 
 
-def test_payload_bodies_sit_at_end_effector_sites():
+def test_payload_bodies_sit_at_ee_weight_sites():
   spec = get_kangaroo_payload_spec()
   for side in ("left", "right"):
     body = spec.body(f"payload_{side}")
     assert body.parent.name == f"arm_{side}_4_link"
-    np.testing.assert_allclose(body.pos, spec.site(f"ee_{side}").pos)
+    np.testing.assert_allclose(body.pos, spec.site(f"ee_weight_{side}").pos)
     assert not body.geoms  # Must never collide.
 
 
@@ -43,3 +43,4 @@ def test_payload_mass_is_randomized_and_observed():
     assert "payload_mass" in env.observation_manager.active_terms["actor"]
   finally:
     env.close()
+
