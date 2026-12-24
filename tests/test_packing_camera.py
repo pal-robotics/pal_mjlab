@@ -91,8 +91,8 @@ def test_the_groups_and_their_shapes(env) -> None:
   found = {name: (value.shape, value.dtype) for name, value in env.obs_buf.items()}
 
   assert found == {
-    "own": ((ROBOTS, 100), torch.float32),
-    "critic": ((ROBOTS, 135), torch.float32),
+    "own": ((ROBOTS, 118), torch.float32),
+    "critic": ((ROBOTS, 171), torch.float32),
     "where": ((ROBOTS, 8), torch.float32),
     "patches": ((ROBOTS, 448, 384), torch.float16),
     "fresh": ((ROBOTS, 1), torch.bool),

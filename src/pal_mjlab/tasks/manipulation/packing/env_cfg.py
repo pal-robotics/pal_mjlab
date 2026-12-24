@@ -143,6 +143,9 @@ def own_terms() -> dict[str, ObservationTermCfg]:
   return {
     "joint_pos": term(joint_pos_rel, 0.01, asset_cfg=moved),
     "joint_vel": term(joint_vel_rel, 0.5, asset_cfg=moved),
+    # What follows from the joints, so that the policy need not learn the arm's geometry.
+    "hands_place": term(seen.hands_place, 0.005),
+    "hands_axes": term(seen.hands_axes, 0.02),
     "grippers": term(seen.gripper_openings, 0.001),
     "gravity": term(projected_gravity, 0.05),
     "turning": term(base_ang_vel, 0.2),
@@ -155,7 +158,14 @@ def own_terms() -> dict[str, ObservationTermCfg]:
 def state_terms() -> dict[str, ObservationTermCfg]:
   """What only the simulation knows: the true state of box, crate and table."""
   names = ("box_place", "box_axes", "box_speed", "box_size", "box_mass", "hands_to_box")
-  names += ("hands_on_box", "crate_place", "crate_turn", "crate_size", "table_place")
+  names += (
+    "box_in_hands",
+    "hands_on_box",
+    "crate_place",
+    "crate_turn",
+    "crate_size",
+    "table_place",
+  )
   names += ("way_left",)
   return {name: ObservationTermCfg(func=getattr(seen, name)) for name in names}
 

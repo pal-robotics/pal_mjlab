@@ -13,10 +13,16 @@ from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.scripts.train import TrainConfig
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
-from mjlab.utils.lab_api.math import quat_from_euler_xyz, quat_mul
+from mjlab.utils.lab_api.math import (
+  matrix_from_quat,
+  quat_apply,
+  quat_from_euler_xyz,
+  quat_mul,
+)
 from onnx.reference import ReferenceEvaluator
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import TASK
+from pal_mjlab.tasks.manipulation.packing import observations as seen
 from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_env_cfg
 from pal_mjlab.tasks.manipulation.packing.progress import STAGES, stages
 from pal_mjlab.tasks.manipulation.packing.scene import build, crate_height, crate_pose
@@ -30,6 +36,8 @@ pytestmark = pytest.mark.skipif(
 OWN = {
   "joint_pos": 28,
   "joint_vel": 28,
+  "hands_place": 6,
+  "hands_axes": 12,
   "grippers": 2,
   "gravity": 3,
   "turning": 3,
@@ -44,6 +52,7 @@ STATE = {
   "box_size": 3,
   "box_mass": 1,
   "hands_to_box": 6,
+  "box_in_hands": 18,
   "hands_on_box": 2,
   "crate_place": 3,
   "crate_turn": 2,
@@ -125,6 +134,83 @@ def test_places_do_not_depend_on_where_the_robot_stands(env) -> None:
 
   for name, value in before.items():
     assert torch.allclose(after[name], value, atol=2e-4), name
+
+
+def _anyhow(env, seed: int) -> None:
+  """Every robot somewhere, turned and a little tilted, with its joints anywhere."""
+  env.reset(seed=seed)
+  robot = env.scene["robot"]
+  low, high = robot.data.soft_joint_pos_limits[0].unbind(-1)
+  joints = robot.data.joint_pos.clone()
+  moved = robot.find_joints(["pelvis_2_joint", "arm_.*"])[0]
+  share = torch.rand((env.num_envs, len(moved)), device=env.device)
+  joints[:, moved] = low[moved] + (high - low)[moved] * share
+  robot.write_joint_state_to_sim(joints, 0 * joints)
+  pose = robot.data.root_link_pose_w.clone()
+  pose[:, :3] += 0.3 * torch.rand((env.num_envs, 3), device=env.device)
+  angles = torch.rand((3, env.num_envs), device=env.device) - 0.5
+  angles *= torch.tensor([[0.4], [0.4], [2 * math.pi]], device=env.device)
+  pose[:, 3:] = quat_from_euler_xyz(*angles)
+  robot.write_root_link_pose_to_sim(pose)
+  env.sim.forward()
+  env.scene.update(0.0)
+
+
+def test_the_hands_are_where_the_simulation_has_them(env) -> None:
+  _anyhow(env, seed=2)
+  robot = env.scene["robot"]
+
+  def places(*names: str) -> torch.Tensor:
+    found = robot.find_bodies(names, preserve_order=True)[0]
+    return robot.data.body_link_pos_w[:, found]
+
+  # The heading is where the robot's x points, seen from above.
+  ahead = matrix_from_quat(robot.data.root_link_quat_w)[:, :2, 0]
+  cos, sin = torch.nn.functional.normalize(ahead, dim=1).unbind(1)
+  one, zero = torch.ones_like(cos), torch.zeros_like(cos)
+  level = torch.stack([cos, sin, zero, -sin, cos, zero, zero, zero, one], 1)
+  level = level.view(-1, 3, 3)
+  hands = places("gripper_left_grasping_link", "gripper_right_grasping_link")
+  way = hands - robot.data.root_link_pos_w[:, None]
+  wanted = torch.einsum("nij,nhj->nhi", level, way)
+  assert torch.allclose(seen.hands_place(env), wanted.flatten(1), atol=1e-5)
+
+  told = seen.hands_axes(env).view(env.num_envs, 2, 2, 3)
+  fingers = hands - places("arm_left_7_link", "arm_right_7_link")
+  first = places(
+    "gripper_left_fingertip_left_link", "gripper_right_fingertip_left_link"
+  )
+  last = places(
+    "gripper_left_fingertip_right_link", "gripper_right_fingertip_right_link"
+  )
+  for number, along in enumerate((fingers, first - last)):
+    along = torch.nn.functional.normalize(along, dim=2)
+    along = torch.einsum("nij,nhj->nhi", level, along)
+    cosine = (told[:, :, number] * along).sum(2)
+    assert (cosine.abs() > 0.995).all(), number
+  assert ((told[:, :, 0] * along).sum(2).abs() < 0.1).all()
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_a_box_in_the_hand_reads_the_same_everywhere(env, side) -> None:
+  """1 cm beyond the middle of the fingers, 2 cm aside, and turned in the hand."""
+  _anyhow(env, seed=3 + side)
+  robot = env.scene["robot"]
+  name = ("gripper_left_grasping_link", "gripper_right_grasping_link")[side]
+  place, quat = robot.data.body_link_pose_w[:, robot.find_bodies(name)[0][0]].split(
+    [3, 4], 1
+  )
+  held = torch.tensor([[0.01, 0.0, 0.02]], device=env.device).expand(env.num_envs, 3)
+  turn = quat_from_euler_xyz(*torch.tensor([[0.3], [-0.2], [0.5]], device=env.device))
+  turn = turn.expand(env.num_envs, 4)
+  pose = torch.cat([place + quat_apply(quat, held), quat_mul(quat, turn)], 1)
+  env.scene["box"].write_root_link_pose_to_sim(pose)
+  env.sim.forward()
+
+  told = seen.box_in_hands(env).view(env.num_envs, 2, 9)[:, side]
+
+  axes = matrix_from_quat(turn).mT[:, :2].flatten(1)
+  assert torch.allclose(told, torch.cat([held, axes], 1), atol=1e-4)
 
 
 def test_where_is_what_the_camera_task_has_to_say(env) -> None:

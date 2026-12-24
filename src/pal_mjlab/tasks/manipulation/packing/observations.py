@@ -36,7 +36,9 @@ def _seen_level(env: ManagerBasedRlEnv, vectors: torch.Tensor) -> torch.Tensor:
 
 
 def _from_base(env: ManagerBasedRlEnv, places: torch.Tensor) -> torch.Tensor:
-  return _seen_level(env, places - env.scene["robot"].data.root_link_pos_w)
+  """Places in the world, (n, ..., 3), from the robot's base."""
+  base = env.scene["robot"].data.root_link_pos_w
+  return _seen_level(env, places - base.view(-1, *[1] * (places.dim() - 2), 3))
 
 
 def gripper_openings(env: ManagerBasedRlEnv) -> torch.Tensor:
@@ -71,13 +73,40 @@ def box_mass(env: ManagerBasedRlEnv) -> torch.Tensor:
   return env.extras["packing"]["box_mass"][:, None]
 
 
-def hands_to_box(env: ManagerBasedRlEnv) -> torch.Tensor:
-  """(n, 6) the way from the left and from the right hand to the box's centre."""
+def _hands(env: ManagerBasedRlEnv) -> tuple[torch.Tensor, torch.Tensor]:
+  """Where the left and the right hand are in the world, (n, 2, 3), and their axes as
+  rows, (n, 2, 3, 3): the direction of the fingers, that of closing, and the third."""
   robot = env.scene["robot"]
   hands = robot.find_bodies(HANDS, preserve_order=True)[0]
-  places = robot.data.body_link_pos_w[:, hands]
-  ways = env.scene["box"].data.root_link_pos_w[:, None] - places
+  axes = matrix_from_quat(robot.data.body_link_quat_w[:, hands]).mT
+  return robot.data.body_link_pos_w[:, hands], axes
+
+
+def hands_place(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(n, 6) the left and the right hand. A robot knows it from its joints and its tilt."""
+  return _from_base(env, _hands(env)[0]).flatten(1)
+
+
+def hands_axes(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(n, 12) for each hand where its fingers point, and in which direction they close."""
+  return _seen_level(env, _hands(env)[1][:, :, :2]).flatten(1)
+
+
+def hands_to_box(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(n, 6) the way from the left and from the right hand to the box's centre."""
+  ways = env.scene["box"].data.root_link_pos_w[:, None] - _hands(env)[0]
   return _seen_level(env, ways).flatten(1)
+
+
+def box_in_hands(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(n, 18) for each hand the box's centre and the directions of its long and of its
+  second side, in the axes of the hand. It is the same wherever robot and arm are."""
+  places, axes = _hands(env)
+  box = env.scene["box"].data
+  way = box.root_link_pos_w[:, None] - places
+  sides = matrix_from_quat(box.root_link_quat_w).mT[:, None, :2].expand(-1, 2, 2, 3)
+  told = torch.cat([way[:, :, None], sides], 2) @ axes.mT
+  return told.flatten(1)
 
 
 def hands_on_box(env: ManagerBasedRlEnv) -> torch.Tensor:
