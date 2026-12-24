@@ -150,3 +150,22 @@ def test_arm_hold_ramps_to_new_target():
     torch.testing.assert_close(arm.hold_pos[0], target[0])
   finally:
     env.close()
+
+
+def test_payload_com_sits_at_payload_body():
+  """The box mass is at the ``ee_weight_*`` site, not offset a second time."""
+  spec = get_kangaroo_payload_spec()
+  for side in ("left", "right"):
+    np.testing.assert_allclose(spec.body(f"payload_{side}").ipos, 0.0)
+
+  cfg = load_env_cfg(TASK)
+  cfg.scene.num_envs = 1
+  env = ManagerBasedRlEnv(cfg, device=get_test_device())
+  try:
+    env.reset()
+    robot = env.scene["robot"]
+    local_ids, _ = robot.find_bodies(("payload_left", "payload_right"))
+    ids = robot.indexing.body_ids[local_ids]
+    np.testing.assert_allclose(env.sim.mj_model.body_ipos[ids.cpu().numpy()], 0.0)
+  finally:
+    env.close()
