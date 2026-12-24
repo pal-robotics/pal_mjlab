@@ -30,8 +30,8 @@ It needs a GPU, ``raywarp``, scanned rooms and the weights of DINOv3. Name the f
    train Mjlab-Packing-Camera-Pal-Kangaroo --env.scene.num-envs 1024 \
      --env.events.starts.params.library /path/to/starts.pt
 
-or give each path on its own: ``--env.scene.sensors.6.rooms`` (a list of rooms),
-``--env.scene.sensors.6.textures`` and
+or give each path on its own: ``--env.scene.sensors.0.rooms`` (a list of rooms),
+``--env.scene.sensors.0.textures`` and
 ``--env.observations.patches.terms.patches.params.backbone``.
 
 Rooms in ``test_rooms.txt`` are refused in training. ``Loss/box_cm`` and ``Loss/crate_cm`` say how

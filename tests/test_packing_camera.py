@@ -353,29 +353,29 @@ def test_rooms_kept_for_testing_are_refused_in_training(tmp_path) -> None:
   with pytest.raises(ValueError, match="test_rooms.txt"):
     read_rooms(tmp_path / "good.txt")
   assert len(read_rooms(tmp_path / "good.txt", for_testing=True)) == 1
-  assert not load_env_cfg(CAMERA_TASK).scene.sensors[-1].for_testing
-  assert load_env_cfg(CAMERA_TASK, play=True).scene.sensors[-1].for_testing
+  assert not load_env_cfg(CAMERA_TASK).scene.sensors[0].for_testing
+  assert load_env_cfg(CAMERA_TASK, play=True).scene.sensors[0].for_testing
 
 
 def test_folders_come_from_the_command_line_or_the_environment(monkeypatch) -> None:
   cfg = tyro.cli(
     TrainConfig,
     args=[
-      *("--env.scene.sensors.6.rooms", "there/rooms.txt"),
-      *("--env.scene.sensors.6.textures", "there/textures"),
+      *("--env.scene.sensors.0.rooms", "there/rooms.txt"),
+      *("--env.scene.sensors.0.textures", "there/textures"),
       *("--env.observations.patches.terms.patches.params.backbone", "there/dino"),
       *("--env.events.starts.params.library", "there/starts.pt"),
     ],
     default=TrainConfig.from_task(CAMERA_TASK),
     config=mjlab.TYRO_FLAGS,
   )
-  camera = cfg.env.scene.sensors[-1]
+  camera = cfg.env.scene.sensors[0]
   assert camera.name == "camera"
   assert (camera.rooms, camera.textures) == ("there/rooms.txt", "there/textures")
   patches = cfg.env.observations["patches"].terms["patches"]
   assert patches.params["backbone"] == "there/dino"
 
-  camera = load_env_cfg(CAMERA_TASK).scene.sensors[-1]
+  camera = load_env_cfg(CAMERA_TASK).scene.sensors[0]
   monkeypatch.delenv("PAL_PHOTOREAL_DATA", raising=False)
   with pytest.raises(ValueError, match="PAL_PHOTOREAL_DATA"):
     camera.build()
@@ -394,5 +394,5 @@ def test_the_rest_is_the_task_with_the_true_state() -> None:
   assert seen.terminations == true.terminations
   assert seen.actions == true.actions
   assert seen.episode_length_s == true.episode_length_s
-  assert math.isclose(seen.scene.sensors[-1].period, 0.1)
+  assert math.isclose(seen.scene.sensors[0].period, 0.1)
   assert list(true.events) == [name for name in seen.events if name in true.events]

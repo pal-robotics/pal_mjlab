@@ -92,6 +92,7 @@ def test_encoding_counts(cfg: BenchCfg) -> None:
 def test_physics_counts(cfg: BenchCfg, tmp_path) -> None:
   rooms = tmp_path / "rooms.txt"
   rooms.write_text(cfg.packs[0])
+  (tmp_path / "test_rooms.txt").write_text("")
   library = {
     "Wood_a": {"for": ["table"], "metres": 0.8},
     "Cardboard_a": {"for": ["box"], "metres": 0.5},

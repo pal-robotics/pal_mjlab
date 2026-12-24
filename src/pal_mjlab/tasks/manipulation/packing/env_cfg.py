@@ -248,7 +248,7 @@ def packing_camera_env_cfg(
   """
   cfg = packing_env_cfg(num_envs, starts, play)
   camera = PackingCameraCfg(rooms=rooms, textures=textures, for_testing=play)
-  cfg.scene.sensors = (*cfg.scene.sensors, camera)
+  cfg.scene.sensors = (camera, *cfg.scene.sensors)  # `sensors.0` on the command line
   cfg.events |= look_events()
   del cfg.observations["state"]
   patches = ObservationTermCfg(func=Patches, params={"backbone": backbone})

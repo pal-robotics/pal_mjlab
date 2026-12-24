@@ -292,7 +292,7 @@ def time_packing(cfg: BenchCfg) -> dict:
     backbone=cfg.encoder,
   )
   env_cfg.actions["upper_body"].controller = cfg.controller
-  env_cfg.scene.sensors[-1].num_spots = cfg.environments
+  env_cfg.scene.sensors[0].num_spots = cfg.environments
   env = ManagerBasedRlEnv(env_cfg, cfg.device)
   camera = env.scene["camera"]
   encoder = env.observation_manager.get_term_cfg("patches", "patches").func.encoder
