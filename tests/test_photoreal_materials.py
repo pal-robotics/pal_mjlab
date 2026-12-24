@@ -18,7 +18,12 @@ from mjviser.conversions import group_geoms_by_visual_compat, merge_geoms
 from pal_mjlab.photoreal import materials
 from pal_mjlab.photoreal.camera_mount import CameraMount
 from pal_mjlab.photoreal.demo_scene import manipulation_scene_cfg
-from pal_mjlab.photoreal.materials import add_library, dress, robot_material
+from pal_mjlab.photoreal.materials import (
+  add_library,
+  dress,
+  for_plain_pictures,
+  robot_material,
+)
 from pal_mjlab.robots import get_kangaroo_moving_grippers_robot_cfg
 
 DEVICE = "cuda:0"
@@ -68,6 +73,17 @@ def test_the_viewer_shows_every_part_as_black() -> None:
       else:
         shown = visual.vertex_colors[:, :3] / 255
       assert shown.max() < 0.05, model.body(body).name
+
+
+def test_plain_pictures_show_an_even_dark_grey() -> None:
+  model = _compiled(_dressed)
+  for_plain_pictures(model)
+
+  drawn = np.flatnonzero(model.geom_group < 3)
+  used = np.unique(model.geom_matid[drawn])
+  assert (model.mat_texid[used] < 0).all(), "the wear shows as stains"
+  shown = model.mat_rgba[used, :3]
+  assert shown.min() > 0.1 and shown.max() < 0.2  # 0.015 to 0.024 of the light
 
 
 def test_unknown_parts_are_named() -> None:

@@ -8,6 +8,8 @@ import mujoco
 import numpy as np
 from PIL import Image
 
+from pal_mjlab.photoreal.cubemap import linear_to_srgb
+
 _GROUPS = (0, 1, 2)
 """Of the geoms that are drawn."""
 _PREFIX = "photoreal_"
@@ -91,6 +93,19 @@ def dress(spec: mujoco.MjSpec) -> None:
     geom.rgba = [0.5, 0.5, 0.5, 1]  # MuJoCo's default: the material's colour counts
   for name in used:
     _unfold(spec, spec.mesh(name))
+
+
+def for_plain_pictures(model: mujoco.MjModel) -> None:
+  """Give a dressed robot colours for MuJoCo's own renderer.
+
+  It takes them as they are on a screen, not as shares of light, and shows the wear, which
+  is for our camera, as stains.
+  """
+  for number, surface in enumerate(_PARTS):
+    for material in range(model.nmat):
+      if model.material(material).name.split("/")[-1] == f"{_PREFIX}{number}":
+        model.mat_texid[material] = -1
+        model.mat_rgba[material, :3] = linear_to_srgb(np.array(surface.colour))
 
 
 def add_library(

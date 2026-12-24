@@ -20,6 +20,7 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from tensordict import TensorDict
 
+from pal_mjlab.photoreal.materials import for_plain_pictures
 from pal_mjlab.tasks.manipulation.packing import TASK
 from pal_mjlab.tasks.manipulation.packing.camera import (
   CAMERA,
@@ -223,6 +224,7 @@ class Film:
 
   def __init__(self, env: ManagerBasedRlEnv) -> None:
     self.model = copy.copy(env.sim.mj_model)
+    for_plain_pictures(self.model)
     self.origins = env.scene.env_origins.cpu().numpy()
     self.fps = round(0.5 / env.step_dt)
     self.endings = torch.empty(0)
