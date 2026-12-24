@@ -116,6 +116,12 @@ def grip(env: ManagerBasedRlEnv) -> torch.Tensor:
   return forces.norm(dim=-1).mean(-1).amax(1)
 
 
+def held(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Whether both fingers of a gripper press on the box."""
+  forces = env.scene["grip_on_box"].data.force_history.norm(dim=-1).mean(-1)
+  return (forces.unflatten(1, (len(HANDS), 2)) > 0).all(2).any(1)
+
+
 def done(env: ManagerBasedRlEnv) -> torch.Tensor:
   return inside(env) & ~touched(env)
 
@@ -176,6 +182,15 @@ def in_view(env: ManagerBasedRlEnv) -> torch.Tensor:
 def hard_contact(env: ManagerBasedRlEnv, limit: float = 100.0) -> torch.Tensor:
   """How many arms press on the table or the crate with more than this, in newtons."""
   return (arm_force(env) > limit).sum(1).float()
+
+
+def loose_speed(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """How fast the box moves while no gripper holds it, in m/s.
+
+  Over an episode this adds up to the metres that it is pushed, falls and flies.
+  """
+  speed = env.scene["box"].data.root_link_vel_w[:, :3].norm(dim=1)
+  return torch.where(held(env), 0.0, speed)
 
 
 STAGES = ("touched", "lifted", "over_crate", "inside", "done")

@@ -45,6 +45,7 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   fallen,
   hard_contact,
   in_view,
+  loose_speed,
   packed,
   packing_reward,
   stages,
@@ -209,6 +210,8 @@ def packing_env_cfg(
       ),
       # 0.01 at every step of 0.02 s.
       "hard_contact": RewardTermCfg(func=hard_contact, weight=-0.5),
+      # For every metre that the box is pushed, falls or flies.
+      "loose_box": RewardTermCfg(func=loose_speed, weight=-8.0),
     },
     terminations={
       "time_out": TerminationTermCfg(func=time_out, time_out=True),

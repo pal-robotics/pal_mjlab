@@ -19,8 +19,10 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   done,
   fallen,
   hand_distance,
+  held,
   in_view,
   inside,
+  loose_speed,
   packed,
   packing_reward,
   reach,
@@ -372,6 +374,57 @@ def test_reaching_pays_from_the_start_on(env) -> None:
   assert (at(0.01) - at(0.06)).min() > 0.2
 
 
+def _press_with(env, monkeypatch, fingers: tuple[float, ...]) -> None:
+  """As if the left gripper's two fingers and the right one's pressed on the box so."""
+  force = torch.zeros((NUM_ENVS, 4, 4, 3), device=env.device)
+  force[..., 1] = torch.tensor(fingers, device=env.device)[:, None]
+  sensor = env.scene["grip_on_box"]
+  monkeypatch.setattr(sensor.data, "force_history", force)
+
+
+@pytest.mark.parametrize(
+  ("fingers", "holds"),
+  [
+    ((0, 0, 0, 0), False),
+    ((30, 0, 0, 0), False),
+    ((0, 30, 30, 0), False),  # one finger of each hand
+    ((30, 30, 0, 0), True),
+    ((0, 0, 5, 5), True),
+  ],
+)
+def test_a_box_is_held_between_the_fingers_of_one_hand(
+  env, monkeypatch, fingers, holds
+) -> None:
+  _press_with(env, monkeypatch, fingers)
+  assert (held(env) == holds).all()
+
+
+def test_only_a_box_that_moves_without_being_held_costs(env, monkeypatch) -> None:
+  velocity = torch.zeros((NUM_ENVS, 6), device=env.device)
+  env.scene["box"].write_root_link_velocity_to_sim(velocity)
+  _look(env)
+  assert (loose_speed(env) == 0).all()
+
+  velocity[:, :3] = torch.tensor([0.3, 0.0, -0.4])
+  env.scene["box"].write_root_link_velocity_to_sim(velocity)
+  _look(env)
+  torch.testing.assert_close(loose_speed(env), torch.full_like(velocity[:, 0], 0.5))
+  _press_with(env, monkeypatch, (30, 0, 0, 0))  # a finger that pushes it
+  torch.testing.assert_close(loose_speed(env), torch.full_like(velocity[:, 0], 0.5))
+  _press_with(env, monkeypatch, (30, 30, 0, 0))
+  assert (loose_speed(env) == 0).all()
+
+
+def test_a_fall_costs_its_height(env) -> None:
+  """Added up over the steps, whatever the box weighs."""
+  _put(env, "box", _pose(env, (0.45, 0.5, TABLE + HALF_BOX + 0.15)))
+  metres = torch.zeros(NUM_ENVS, device=env.device)
+  for _ in range(15):  # 0.3 s, of which it falls for 0.17 s
+    env.step(torch.zeros(env.action_manager.action.shape, device=env.device))
+    metres += loose_speed(env) * env.step_dt
+  assert ((metres > 0.12) & (metres < 0.2)).all(), metres
+
+
 def test_in_view(env) -> None:
   robot = env.scene["robot"]
   _put(env, "box", _pose(env, (0.6, 0.0, TABLE + HALF_BOX)))
@@ -441,6 +494,7 @@ def test_failures(env) -> None:
 def test_everything_is_one_number_per_robot(env) -> None:
   names = ("inside", "way_in", "hand_distance", "touched", "reach", "bring", "done")
   names += ("packing_reward", "in_view", "fallen", "box_lost", "grip", "letting_go")
+  names += ("held", "loose_speed")
   for name in names:
     assert getattr(progress, name)(env).shape == (NUM_ENVS,), name
   assert len(CRATE_HEIGHTS) == NUM_ENVS

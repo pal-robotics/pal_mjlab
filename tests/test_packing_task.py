@@ -60,6 +60,8 @@ STATE = {
   "table_place": 1,
   "way_left": 1,
 }
+REWARDS = ("packing", "in_view", "action_rate", "joint_limits", "hard_contact")
+REWARDS += ("loose_box",)
 
 
 @pytest.fixture(scope="module")
@@ -266,8 +268,7 @@ def test_the_log_says_how_far_episodes_get(env) -> None:
   for stage in STAGES:
     assert log[f"Stages/real_{stage}"] == 0.0, stage
   assert {name for name in log if name.startswith("Episode_Reward/")} == {
-    f"Episode_Reward/{name}"
-    for name in ("packing", "in_view", "action_rate", "joint_limits", "hard_contact")
+    f"Episode_Reward/{name}" for name in REWARDS
   }
   assert {name for name in log if name.startswith("Episode_Termination/")} == {
     f"Episode_Termination/{name}"
