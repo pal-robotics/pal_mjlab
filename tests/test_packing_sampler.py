@@ -43,9 +43,16 @@ def test_all_real_when_it_is_mastered() -> None:
 def test_prefers_two_in_three() -> None:
   success = _success(0.0, real=0.0, in_hand=0.3, over_crate=2 / 3, inside=1.0)
   shares = dict(zip(KINDS, shares_of_kinds(success, ALL).tolist(), strict=True))
-  assert shares["over_crate"] == max(shares.values())
-  # What still fails often is worth more than what is as good as mastered.
-  assert shares["over_crate"] > 2 * shares["in_hand"] > 10 * shares["inside"] > 0
+  assert shares["over_crate"] == max(v for k, v in shares.items() if k != "real")
+  # What still fails is worth much more than what is as good as mastered.
+  assert shares["over_crate"] > shares["in_hand"] > 10 * shares["inside"] > 0
+
+
+def test_what_still_fails_gets_half_of_the_best() -> None:
+  """With 4 % each, the starts ahead of the policy were still at 2 to 5 % after 700 updates."""
+  success = _success(1.0, real=0.0, near_box=0.0, at_box=2 / 3)
+  shares = dict(zip(KINDS, shares_of_kinds(success, ALL).tolist(), strict=True))
+  assert shares["near_box"] == pytest.approx(shares["at_box"] / 2, rel=0.05)
 
 
 def test_own_moments_get_at_most_a_quarter_of_the_rest() -> None:
@@ -57,7 +64,7 @@ def test_own_moments_get_at_most_a_quarter_of_the_rest() -> None:
   shares = shares_of_kinds(
     _success(2 / 3, own_loose=0.0, own_held=0.0, own_over=0.0), ALL
   )
-  assert shares[own].sum() < 0.05
+  assert shares[own].sum() < 0.24 * 0.8
 
 
 def test_own_moments_do_without_a_library() -> None:
@@ -76,7 +83,7 @@ def test_the_front_gets_most_episodes() -> None:
   }
   stored = torch.tensor([kind != "turned" for kind in KINDS])  # which came later
   shares = shares_of_kinds(_success(0.0, **success), stored)[stored].tolist()
-  wanted = [0.2, 0.04, 0.04, 0.468, 0.019, 0.017, 0.016, 0.006, 0.063, 0.13]
+  wanted = [0.2, 0.156, 0.156, 0.269, 0.007, 0.006, 0.006, 0.044, 0.075, 0.081]
   assert shares == pytest.approx(wanted, abs=0.001)
 
 

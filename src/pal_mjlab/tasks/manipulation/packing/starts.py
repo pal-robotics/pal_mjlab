@@ -205,12 +205,13 @@ def shares_of_kinds(success: torch.Tensor, stored: torch.Tensor) -> torch.Tensor
   """How often each kind is used, given its success, and whether there are any of it.
 
   Real starts get as much as they succeed and at least a fifth. The rest goes mostly to
-  kinds that succeed about two times in three, where there is the most to learn, and sooner
-  to those that succeed less than to those that are nearly mastered. The policy's own
-  moments get at most a quarter of it: most of them are of what it can do already.
+  kinds that succeed about two times in three, where there is the most to learn. Those that
+  still fail get half as much: what lies ahead of the policy is learned from them alone. What
+  is nearly mastered gets hardly any. The policy's own moments get at most a quarter of the
+  rest: most of them are of what it can do already.
   """
   best = 2 / 3
-  width = torch.where(success > best, 0.12, 0.35)
+  width = torch.where(success > best, 0.12, 0.8)
   weight = (torch.exp(-(((success - best) / width) ** 2)) + 0.02) * stored
   weight[0] = 0.0
   own = torch.tensor([kind.startswith("own") for kind in KINDS], device=weight.device)
