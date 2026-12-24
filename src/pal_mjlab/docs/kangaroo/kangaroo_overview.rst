@@ -151,12 +151,20 @@ Payload task
 ------------
 
 ``Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated`` trains the
-leg + pelvis policy to walk while the hands hold a box. The box is modelled by
-two collision-free point masses (``payload_left``/``payload_right``) at the
-``ee_left``/``ee_right`` sites. Every episode the box mass is sampled from
-0-3 kg and split equally between the hands; it is also re-sampled every
-3-8 s within an episode so the policy learns sudden box pick-up / put-down.
-The total mass is an actor observation
-(``payload_mass``, with +/-0.5 kg noise) and an exact critic observation. On
-the robot, feed ``0`` when no box is held and the approximate
-box mass otherwise.
+leg + pelvis policy to walk without a box, stand to pick a box up from table
+height, walk with it and stand to put it down. The arms are not driven by the
+policy (on the robot a separate arm controller moves them).
+
+- The box is modelled by two collision-free point masses
+  (``payload_left``/``payload_right``) at the ``ee_weight_left``/``ee_weight_right``
+  sites, which mirror each other at the default arm pose.
+- Every episode the box mass is 0 kg (no box) 40% of the time and otherwise
+  0-5 kg (the real box is 3 kg), split equally between the hands. Each hand's
+  mass position is shifted by up to 5 cm to cover box size and grip.
+- While the velocity command is "stand", a pick-up / put-down happens every
+  2-5 s: the box mass is re-sampled and the arms move at 1 rad/s to a new pose
+  around the default one.
+- The total mass is an actor observation (``payload_mass``, with +/-0.5 kg
+  noise) and an exact critic observation. On the robot, feed ``0`` when no box
+  is held and the approximate box mass otherwise, and update it when the box is
+  picked up or put down.
