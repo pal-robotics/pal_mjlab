@@ -44,3 +44,29 @@ def test_payload_mass_is_randomized_and_observed():
   finally:
     env.close()
 
+
+def _payload_masses(env: ManagerBasedRlEnv) -> torch.Tensor:
+  robot = env.scene["robot"]
+  local_ids, _ = robot.find_bodies(("payload_left", "payload_right"))
+  return env.sim.model.body_mass[:, robot.indexing.body_ids[local_ids]]
+
+
+def test_payload_mass_changes_within_episode():
+  """Picking up / putting down the box mid-episode is trained via an interval event."""
+  cfg = load_env_cfg(TASK)
+  cfg.scene.num_envs = 16
+  env = ManagerBasedRlEnv(cfg, device=get_test_device())
+  try:
+    env.reset()
+    before = _payload_masses(env).clone()
+    # A dt longer than the max interval triggers the event in every env.
+    env.event_manager.apply(mode="interval", dt=100.0)
+    after = _payload_masses(env)
+
+    assert not torch.allclose(before, after)
+    torch.testing.assert_close(after[:, 0], after[:, 1])
+    total = after.sum(dim=-1)
+    assert (total >= 0.0).all() and (total <= MAX_BOX_MASS).all()
+  finally:
+    env.close()
+

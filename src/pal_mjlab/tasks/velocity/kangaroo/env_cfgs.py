@@ -849,7 +849,7 @@ def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
   """Flat Leg-Pelvis task where the hands carry a box of 0 to 3 kg.
 
   The box is modelled by the ``payload_left``/``payload_right`` point masses at
-  the ``ee_*`` sites; its mass is re-sampled every episode and split equally
+  the ``ee_*`` sites; its mass is re-sampled every episode and every 3-8 s within it (pick-up / put-down), split equally
   between the hands. The total mass is observed by the critic exactly and by
   the actor with noise, so on hardware an approximate value (0 without box) is
   enough.
@@ -869,6 +869,14 @@ def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
       "ranges": (0.0, 1.5),  # Per hand: a 0-3 kg box.
       "shared_random": True,  # Same mass in both hands.
     },
+  )
+  # Re-sample mid-episode so the policy also learns sudden pick-up / put-down
+  # of the box, not only a mass fixed from the start of the episode.
+  cfg.events["payload_mass_change"] = EventTermCfg(
+    mode="interval",
+    interval_range_s=(3.0, 8.0),
+    func=dr.body_mass,
+    params=dict(cfg.events["payload_mass"].params),
   )
   cfg.observations["actor"].terms["payload_mass"] = ObservationTermCfg(
     func=mdp.body_mass_sum,

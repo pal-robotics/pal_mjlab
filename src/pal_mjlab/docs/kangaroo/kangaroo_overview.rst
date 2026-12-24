@@ -154,7 +154,9 @@ Payload task
 leg + pelvis policy to walk while the hands hold a box. The box is modelled by
 two collision-free point masses (``payload_left``/``payload_right``) at the
 ``ee_left``/``ee_right`` sites. Every episode the box mass is sampled from
-0-3 kg and split equally between the hands. The total mass is an actor
-observation (``payload_mass``, with +/-0.5 kg noise) and an exact critic
-observation. On the robot, feed ``0`` when no box is held and the approximate
+0-3 kg and split equally between the hands; it is also re-sampled every
+3-8 s within an episode so the policy learns sudden box pick-up / put-down.
+The total mass is an actor observation
+(``payload_mass``, with +/-0.5 kg noise) and an exact critic observation. On
+the robot, feed ``0`` when no box is held and the approximate
 box mass otherwise.
