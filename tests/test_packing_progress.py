@@ -16,6 +16,7 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   box_lost,
   bring,
   crate_lost,
+  crate_push,
   done,
   fallen,
   hand_distance,
@@ -425,6 +426,26 @@ def test_a_fall_costs_its_height(env) -> None:
   assert ((metres > 0.12) & (metres < 0.2)).all(), metres
 
 
+def test_pushing_the_crate_costs_from_the_first_newton_on(env, monkeypatch) -> None:
+  def push(entity: str, left: float, right: float) -> torch.Tensor:
+    sensor = env.scene[f"arm_on_{entity}"]
+    force = torch.zeros((NUM_ENVS, 2, 4, 3), device=env.device)
+    force[:, 0, 1, 2], force[:, 1, 2, 0] = left, right  # at single physics steps
+    with monkeypatch.context() as patch:
+      patch.setattr(sensor.data, "force_history", force)
+      return crate_push(env)
+
+  assert (crate_push(env) == 0).all()
+  for name in CRATE_ENTITIES:
+    torch.testing.assert_close(
+      push(name, 25, 0), torch.full((NUM_ENVS,), 0.25, device=env.device)
+    )
+  torch.testing.assert_close(push("crate_240", 25, 50), 3 * push("crate_240", 25, 0))
+  assert (push("crate_240", 100, 0) == 1).all()
+  assert (push("crate_240", 400, 900) == 2).all()  # no more than both arms at 100 N
+  assert (push("table", 80, 80) == 0).all()
+
+
 def test_in_view(env) -> None:
   robot = env.scene["robot"]
   _put(env, "box", _pose(env, (0.6, 0.0, TABLE + HALF_BOX)))
@@ -494,7 +515,7 @@ def test_failures(env) -> None:
 def test_everything_is_one_number_per_robot(env) -> None:
   names = ("inside", "way_in", "hand_distance", "touched", "reach", "bring", "done")
   names += ("packing_reward", "in_view", "fallen", "box_lost", "grip", "letting_go")
-  names += ("held", "loose_speed")
+  names += ("held", "loose_speed", "crate_push")
   for name in names:
     assert getattr(progress, name)(env).shape == (NUM_ENVS,), name
   assert len(CRATE_HEIGHTS) == NUM_ENVS

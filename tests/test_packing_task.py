@@ -61,7 +61,7 @@ STATE = {
   "way_left": 1,
 }
 REWARDS = ("packing", "in_view", "action_rate", "joint_limits", "hard_contact")
-REWARDS += ("loose_box",)
+REWARDS += ("loose_box", "crate_push")
 
 
 @pytest.fixture(scope="module")

@@ -12,6 +12,7 @@ from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse, yaw_q
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
 from pal_mjlab.tasks.manipulation.eurobox.shape import FLOOR, INNER_LENGTH, INNER_WIDTH
 from pal_mjlab.tasks.manipulation.packing.scene import (
+  CRATE_ENTITIES,
   arm_force,
   crate_height,
   crate_pose,
@@ -182,6 +183,11 @@ def in_view(env: ManagerBasedRlEnv) -> torch.Tensor:
 def hard_contact(env: ManagerBasedRlEnv, limit: float = 100.0) -> torch.Tensor:
   """How many arms press on the table or the crate with more than this, in newtons."""
   return (arm_force(env) > limit).sum(1).float()
+
+
+def crate_push(env: ManagerBasedRlEnv, full: float = 100.0) -> torch.Tensor:
+  """0 to 2: how hard each arm presses on the crate, as a share of `full`, in newtons."""
+  return (arm_force(env, CRATE_ENTITIES) / full).clamp(max=1).sum(1)
 
 
 def loose_speed(env: ManagerBasedRlEnv) -> torch.Tensor:

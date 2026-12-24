@@ -195,10 +195,12 @@ def packing_sim_cfg() -> SimulationCfg:
   return SimulationCfg(nconmax=80, njmax=400, mujoco=grasping_solver_cfg())
 
 
-def arm_force(env: ManagerBasedRlEnv) -> torch.Tensor:
+def arm_force(
+  env: ManagerBasedRlEnv, on: tuple[str, ...] = _ARM_CONTACTS
+) -> torch.Tensor:
   """(n, 2) newtons between the left and the right arm with its gripper and the table or a
   crate: the strongest of the last control step."""
-  forces = [env.scene[f"arm_on_{name}"].data.force_history for name in _ARM_CONTACTS]
+  forces = [env.scene[f"arm_on_{name}"].data.force_history for name in on]
   return torch.stack(forces).norm(dim=-1).amax(dim=(0, 3))
 
 
