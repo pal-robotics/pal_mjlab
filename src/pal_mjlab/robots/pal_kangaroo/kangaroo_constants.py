@@ -10,10 +10,10 @@ from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.spec_config import CollisionCfg
 from pal_mjlab import PAL_MJLAB_SRC_PATH
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import (
-  GRIPPER_FINGER_RATIOS,
   GRIPPER_STROKE,
   GripperActuatorCfg,
   attach_gripper,
+  gripper_joint_pos,
 )
 
 # There are multiple variants of the KANGAROO robot. For simplicity, we only implemented the following:
@@ -288,8 +288,7 @@ MOVING_GRIPPERS_INIT_STATE = replace(
   INIT_STATE,
   joint_pos={
     **INIT_STATE.joint_pos,
-    "gripper_.*_finger_joint": GRIPPER_STROKE,
-    **{name: r * GRIPPER_STROKE for name, r in GRIPPER_FINGER_RATIOS.items()},
+    **gripper_joint_pos(GRIPPER_STROKE),
   },
 )
 

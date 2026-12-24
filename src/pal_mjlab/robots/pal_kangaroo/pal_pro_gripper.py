@@ -2,15 +2,17 @@
 
 The gripper is the full model's, whose MJCF comes from pal_pro_gripper_description. The
 controller is that of pal_pro_gripper_controller_configuration's
-gripper_effort_controller.yaml, on the opening of the fingers: 0 (closed) to 0.07 m.
+gripper_effort_controller.yaml, on the gap between the fingertips: 0 (closed) to 0.07 m.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import mujoco
 import mujoco_warp as mjwarp
+import numpy as np
 import torch
 from mjlab.actuator import ActuatorCmd, IdealPdActuator, IdealPdActuatorCfg
 from mjlab.entity import Entity
@@ -22,12 +24,36 @@ KANGAROO_FULL_XML = (
 )
 
 GRIPPER_STROKE = 0.07
-# Turn of each finger joint per metre of opening.
-GRIPPER_FINGER_RATIOS = {
-  "gripper_(left|right)_finger_right_joint": 0.22,
-  "gripper_.*_(inner|outer)_finger_.*_joint": -8.28,
-  "gripper_.*_fingertip_.*_joint": 8.28,
-}
+"""Metres between the open fingertips. The gripper's joint is this gap."""
+
+# The linkage, as in pal_pro_gripper_transmissions, in metres. The description's URDF turns
+# the fingers by 8.28 rad for every metre instead: 60 mm apart when open, 5 mm when closed.
+_FINGER_LENGTH = 0.05
+_GAP_UPRIGHT = 2 * (0.0288 - 0.014823 - 0.0115)
+"""Between the fingertips when the fingers are upright."""
+
+
+def _finger_turn(gap: float) -> float:
+  """How far each finger leans outwards, in rad, when the fingertips are this far apart."""
+  return math.asin((gap - _GAP_UPRIGHT) / (2 * _FINGER_LENGTH))
+
+
+def gripper_joint_pos(gap: float) -> dict[str, float]:
+  """All joints of both grippers when the fingertips are this far apart."""
+  turn = _finger_turn(gap)
+  return {
+    "gripper_(left|right)_finger_joint": gap,
+    "gripper_(left|right)_finger_right_joint": 0.22 * gap,
+    "gripper_.*_(inner|outer)_finger_.*_joint": -turn,
+    "gripper_.*_fingertip_.*_joint": turn,
+  }
+
+
+def _gap_of_turn() -> np.ndarray:
+  """MuJoCo couples joints by a polynomial of degree 4. This one is right to 2 micrometres."""
+  turns = np.linspace(_finger_turn(0.0), _finger_turn(GRIPPER_STROKE), 200)
+  gaps = _GAP_UPRIGHT + 2 * _FINGER_LENGTH * np.sin(turns)
+  return np.polynomial.polynomial.polyfit(turns, gaps, 4)
 
 
 def grasping_solver_cfg() -> MujocoCfg:
@@ -85,9 +111,15 @@ def attach_gripper(spec: mujoco.MjSpec, side: str) -> None:
   # The description's couplings are for steps of 0.5 ms: at the 5 ms of training they give
   # by millimetres. These are as stiff as the full model's leg loops. The armature is the
   # one the description's MuJoCo defaults give every joint.
+  gap = _gap_of_turn()
   for equality in spec.equalities:
-    if equality.name1.startswith(gripper):
-      equality.solimp[:3] = (0.99, 0.999, 0.001)
+    if not equality.name1.startswith(gripper):
+      continue
+    equality.solimp[:3] = (0.99, 0.999, 0.001)
+    if "fingertip" in equality.name2:
+      equality.data[:5] = gap
+    elif "inner" in equality.name2 or "outer" in equality.name2:
+      equality.data[:5] = gap * (1, -1, 1, -1, 1)  # these turn the other way
   for joint in spec.joints:
     if joint.name.startswith(gripper):
       joint.armature = 0.01

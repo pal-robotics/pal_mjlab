@@ -1,8 +1,10 @@
 """Tests for the 7-DoF Kangaroo whose grippers open and close."""
 
+import re
 from dataclasses import replace
 
 import mujoco
+import numpy as np
 import pytest
 import torch
 from conftest import get_test_device
@@ -21,6 +23,7 @@ from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import (
   GRIPPER_STROKE,
   KANGAROO_FULL_XML,
   grasping_solver_cfg,
+  gripper_joint_pos,
 )
 
 HALF_CUBE = 0.02
@@ -81,6 +84,25 @@ def test_only_feet_and_grippers_have_friction(world) -> None:
     assert expected[1] is None or geom.friction[0] == expected[1], geom.name
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_fingertips_are_as_far_apart_as_the_joint_says(world, side) -> None:
+  """As on the robot, whose transmission reports the gap between them."""
+  model = world[1].mj_model
+  data = mujoco.MjData(model)
+  tips = [
+    model.geom(f"robot/gripper_{side}_fingertip_{finger}_collision").id
+    for finger in ("left", "right")
+  ]
+  for opening in np.linspace(0.005, GRIPPER_STROKE, 14):
+    for name, value in gripper_joint_pos(opening).items():
+      for joint in map(model.joint, range(model.njnt)):
+        if re.fullmatch(name, joint.name.split("/")[-1]):
+          data.qpos[joint.qposadr] = value
+    mujoco.mj_kinematics(model, data)
+    gap = mujoco.mj_geomDistance(model, data, *tips, 0.1, None)
+    assert gap == pytest.approx(opening, abs=5e-5)
+
+
 def test_fingers_start_where_the_screws_put_them(world) -> None:
   scene, sim = world
   model = sim.mj_model
@@ -99,7 +121,7 @@ def test_fingers_start_where_the_screws_put_them(world) -> None:
       start[model.joint(j[i]).name.split("/")[-1]]
       for j in (model.eq_obj1id, model.eq_obj2id)
     )
-    assert screw == pytest.approx(model.eq_data[i, 1] * finger, abs=1e-6)
+    assert screw == pytest.approx(np.polyval(model.eq_data[i, 4::-1], finger), abs=1e-5)
     assert screw == pytest.approx(GRIPPER_STROKE)
     couplings += 1
   assert couplings == 14
@@ -142,7 +164,8 @@ def test_closes_on_a_cube_holds_it_and_lets_it_go(world) -> None:
   step(100)
   held = in_hand()
   opening = robot.data.joint_pos[:, screw]
-  assert (opening > 0.02).all() and (opening < GRIPPER_STROKE - 0.01).all()
+  # The contacts give by a millimetre on each side.
+  assert opening.cpu() == pytest.approx(2 * HALF_CUBE, abs=2.5e-3)
   step(1000)
   assert ((in_hand() - held).norm(dim=-1) < 5e-4).all()
 
