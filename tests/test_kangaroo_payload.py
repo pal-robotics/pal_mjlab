@@ -6,6 +6,7 @@ import torch
 from conftest import get_test_device
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.tasks.registry import load_env_cfg
+from mjlab.utils.lab_api.math import quat_apply_inverse
 from pal_mjlab.robots import get_kangaroo_payload_spec
 
 TASK = "Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated"
@@ -77,3 +78,23 @@ def test_arm_reset_offsets_cross_default_pose():
   for name in ("reset_arm_joints", "reset_arm_2_joints"):
     low, high = cfg.events[name].params["position_range"]
     assert low < 0.0 < high, name
+
+
+def test_payload_is_centred_at_default_arm_pose():
+  """The two payload masses mirror each other across the base's sagittal plane."""
+  cfg = load_env_cfg(TASK)
+  cfg.scene.num_envs = 1
+  # Keep the arms at their default (deployed) pose.
+  del cfg.events["reset_arm_joints"], cfg.events["reset_arm_2_joints"]
+  env = ManagerBasedRlEnv(cfg, device=get_test_device())
+  try:
+    env.reset()
+    robot = env.scene["robot"]
+    ids, _ = robot.find_bodies(("payload_left", "payload_right"))
+    pos_w = robot.data.body_link_pos_w[0, ids] - robot.data.root_link_pos_w[0]
+    quat = robot.data.root_link_quat_w[0].expand(2, 4)
+    left, right = quat_apply_inverse(quat, pos_w)
+    mirrored_right = right * torch.tensor([1.0, -1.0, 1.0], device=right.device)
+    torch.testing.assert_close(left, mirrored_right, atol=2e-3, rtol=0.0)
+  finally:
+    env.close()
