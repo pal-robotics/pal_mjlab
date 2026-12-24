@@ -65,6 +65,7 @@ def packing_camera_ppo_cfg() -> ImagePolicyCfg:
       entropy_coef=true_state.entropy_coef,
       where_points={"box": 0, "crate": 3},
       where_in_view={"box": 0},
+      seeing_passes=2,
     ),
     experiment_name="packing_camera",
     logger="tensorboard",

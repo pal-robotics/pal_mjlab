@@ -381,6 +381,10 @@ def test_folders_come_from_the_command_line_or_the_environment(monkeypatch) -> N
     camera.build()
 
 
+def test_it_learns_to_see_in_passes_of_its_own() -> None:
+  assert load_rl_cfg(CAMERA_TASK).algorithm.seeing_passes == 2
+
+
 def test_the_rest_is_the_task_with_the_true_state() -> None:
   seen, true = (
     load_env_cfg(CAMERA_TASK),
