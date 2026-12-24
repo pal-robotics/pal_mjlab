@@ -27,15 +27,26 @@ It needs a GPU, ``raywarp``, scanned rooms and the weights of DINOv3. Name the f
 .. code-block:: bash
 
    export PAL_PHOTOREAL_DATA=/path/to/data
-   train Mjlab-Packing-Camera-Pal-Kangaroo --env.scene.num-envs 1024 \
+   train Mjlab-Packing-Camera-Pal-Kangaroo --env.scene.num-envs 2048 \
      --env.events.starts.params.library /path/to/starts.pt
 
-or give each path on its own: ``--env.scene.sensors.0.rooms`` (a list of rooms),
+2,048 robots take 24 GB. The library of starts is made once, with
+
+.. code-block:: bash
+
+   python -m pal_mjlab.tasks.manipulation.packing.make_grasps --out /path/to/starts.pt
+
+A training that was stopped goes on with the same command and ``--agent.resume True``. Where the
+whole-body controller is not in ``good_rl_ws``, name its folder with
+``--env.actions.upper-body.controller``.
+
+Instead of the variable, each path can be given on its own: ``--env.scene.sensors.0.rooms`` (a list of rooms),
 ``--env.scene.sensors.0.textures`` and
 ``--env.observations.patches.terms.patches.params.backbone``.
 
 Rooms in ``test_rooms.txt`` are refused in training. ``Loss/box_cm`` and ``Loss/crate_cm`` say how
-far off the network places box and crate, and ``Stages/real_*`` how far episodes get.
+far off the network places box and crate, ``Stages/real_*`` how far episodes from the real start
+get, and ``Starts/success_*`` how often each kind of start succeeds.
 
 Judging a policy
 ----------------
