@@ -912,9 +912,18 @@ def _leg_and_pelvis_control_only(
     func=mdp.reset_joints_by_offset,
     mode="reset",
     params={
-      "position_range": (-0.01, 0.2),
+      "position_range": (0.3, 1.0),
       "velocity_range": (-0.05, 0.05),
       "asset_cfg": SceneEntityCfg("robot", joint_names=(r"arm_.*4.*",)),
+    },
+  )
+  cfg.events["reset_arm_2_joints"] = EventTermCfg(
+    func=mdp.reset_joints_by_offset,
+    mode="reset",
+    params={
+      "position_range": (0.0, 0.3),
+      "velocity_range": (-0.05, 0.05),
+      "asset_cfg": SceneEntityCfg("robot", joint_names=(r"arm_.*2.*",)),
     },
   )
 
