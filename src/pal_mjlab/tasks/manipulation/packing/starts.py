@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import torch
+from mjlab.utils.lab_api.math import matrix_from_quat
 
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import GripperActuator
 from pal_mjlab.tasks.manipulation.mdp.actions import ResumableAction
@@ -104,6 +105,12 @@ class StartStates:
       env.sim.data.qvel[env_ids[:, None], speeds] = values[f"{name}/speed"]
     for name, memory in _memories(env).items():
       memory.restore(env_ids, part(name))
+
+  def over_table(self) -> torch.Tensor:
+    """(n,) metres from the table's top up to the lowest corner of the box."""
+    pose, half = self.values["box/pose"], self.values["layout/box_half"]
+    tall = (matrix_from_quat(pose[:, 3:])[:, 2].abs() * half).sum(1)
+    return pose[:, 2] - tall - self.values["layout/table_height"]
 
   def are_finite(self) -> torch.Tensor:
     """(n,) whether a state has neither NaN nor infinity in any part."""

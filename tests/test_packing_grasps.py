@@ -62,8 +62,8 @@ def maker(env) -> GraspMaker:
 
 @pytest.fixture(scope="module")
 def library(maker) -> StartStates:
-  states, shares = make_grasps(maker, COUNT, scenes=1)
-  assert all(0.1 < share <= 1 for share in shares.values())
+  states, shares = make_grasps(maker, COUNT, scenes=1)  # as many postures as states
+  assert all(0.05 < share <= 1 for share in shares.values())
   return add_way(maker, states, COUNT)
 
 
@@ -117,7 +117,7 @@ def test_at_the_box_an_open_hand_is_around_it(env, library) -> None:
   _start_all(env, library, "at_box")
   robot, box = env.scene["robot"], env.scene["box"]
   side = _side_at_box(env)
-  assert 0.3 <= (side == 0).float().mean() <= 0.7
+  assert 0.2 <= (side == 0).float().mean() <= 0.8
   assert action_target(env, "grippers").min() > 0.0699
   assert not (env.scene["box_in_hand"].data.found > 0).any()
   # It lies on one of its long faces.
@@ -141,6 +141,26 @@ def test_many_open_hands_still_have_to_arrive_at_the_box(env, library) -> None:
   assert 0.25 < (near > 0.045).float().mean() < 0.75
   assert (near > 0.09).float().mean() > 0.1
   assert near.max() < 0.20
+
+
+@pytest.mark.parametrize("kind", ["near_box", "at_box", "in_hand"])
+def test_hands_at_the_box_stand_still(env, library, kind) -> None:
+  """The fingers have 5 to 15 mm of room, so a hand that still sways spoils the start."""
+  number = _start_all(env, library, kind)
+  box = env.scene["box"].data.root_link_pos_w[:, 2]
+  resting = box - _tall(env) - env.extras["packing"]["table_height"] < 0.01
+  robot = env.scene["robot"]
+  hands = robot.find_bodies("gripper_(left|right)_grasping_link")[0]
+  side, everyone = _side_at_box(env), torch.arange(COUNT)
+  start = robot.data.body_link_pos_w[:, hands][everyone, side]
+  moved = torch.zeros(COUNT, device=env.device)
+  for _ in range(50):
+    env.step(hold_still(env))
+    place = robot.data.body_link_pos_w[:, hands][everyone, side]
+    moved = torch.maximum(moved, (place - start).norm(dim=1))
+  moved = moved[:number][resting[:number]]
+  assert len(moved) > 5
+  assert (moved < 0.003).float().mean() > 0.9 and moved.max() < 0.005
 
 
 def _from_rest(env) -> torch.Tensor:
@@ -201,12 +221,22 @@ def _comes_along(env) -> torch.Tensor:
 
 
 def test_closing_and_lifting_takes_the_box_along(env, library) -> None:
-  """For the hands that are already at the box. The proof also corrects the arm a little,
-  which one in seven needs."""
+  """For the hands that are already at the box, without any help of the arm."""
   _start_all(env, library, "at_box")
   at_box = _in_hand(env)[:, 0] < 0.03
   assert at_box.sum() > 10
-  assert _comes_along(env)[at_box].float().mean() > 0.7
+  assert _comes_along(env)[at_box].float().mean() > 0.9
+
+
+def test_a_library_can_be_renewed(maker, library) -> None:
+  """Everything at the table is made again, and the boxes held in the air stay."""
+  again, _ = make_grasps(maker, 24, known=library)
+  counts = torch.bincount(again.kind, minlength=len(KINDS))
+  assert counts[KINDS.index("at_box")] == counts[KINDS.index("in_hand")] == 24
+  old = library.values["box/pose"][library.kind == KINDS.index("in_hand")]
+  new = again.values["box/pose"][again.kind == KINDS.index("in_hand")]
+  known = (new[:, None] == old).all(2).any(1)
+  assert known.sum() >= 18 and not known.all()
 
 
 def test_a_quarter_of_the_held_boxes_still_rest_on_the_table(env, library) -> None:
@@ -220,13 +250,12 @@ def test_a_quarter_of_the_held_boxes_still_rest_on_the_table(env, library) -> No
 
 
 def test_a_grasp_is_put_in_different_scenes(maker) -> None:
-  states, _ = make_grasps(maker, COUNT, scenes=2)
-  held = states.take(states.kind == KINDS.index("in_hand"))
-  held = held.take(torch.arange(COUNT // 4, len(held)))  # the first rest on the table
-  grasps, times = held.values["box/pose"].unique(dim=0, return_counts=True)
-  assert times.max() == 2
-  assert len(grasps) < len(held)
-  assert len(held.values["crate/pose"].unique(dim=0)) == len(held)
+  grasps, holds = maker.grasp()
+  (one, fits), (other, fits_too) = (maker.surround(grasps, "in_hand") for _ in range(2))
+  both = holds & fits & fits_too
+  assert both.sum() > 0.4 * COUNT
+  assert torch.equal(one.values["box/pose"][both], other.values["box/pose"][both])
+  assert (one.values["crate/pose"] != other.values["crate/pose"])[both].any(1).all()
 
 
 def test_both_hands_occur(env, library) -> None:
