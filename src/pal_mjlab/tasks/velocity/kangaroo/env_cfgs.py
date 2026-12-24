@@ -866,7 +866,7 @@ def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
     params={
       "asset_cfg": payload_cfg,
       "operation": "abs",
-      "ranges": (0.0, 1.5),  # Per hand: a 0-3 kg box.
+      "ranges": (0.0, 2.5),  # Per hand: a 0-5 kg box.
       "shared_random": True,  # Same mass in both hands.
     },
   )
