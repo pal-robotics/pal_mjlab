@@ -74,7 +74,8 @@ def test_the_front_gets_most_episodes() -> None:
     **{"far_from_box": 0.01, "near_box": 0.01, "at_box": 0.4, "in_hand": 0.95},
     **{"over_crate": 0.99, "inside": 1.0, "own_held": 0.35, "own_over": 0.7},
   }
-  shares = shares_of_kinds(_success(0.0, **success), ALL).tolist()
+  stored = torch.tensor([kind != "turned" for kind in KINDS])  # which came later
+  shares = shares_of_kinds(_success(0.0, **success), stored)[stored].tolist()
   wanted = [0.2, 0.04, 0.04, 0.468, 0.019, 0.017, 0.016, 0.006, 0.063, 0.13]
   assert shares == pytest.approx(wanted, abs=0.001)
 

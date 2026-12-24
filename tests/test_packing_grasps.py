@@ -20,6 +20,7 @@ from pal_mjlab.tasks.manipulation.mdp.actions import (
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing.make_grasps import (
   GraspMaker,
+  add_turned,
   add_way,
   film_grasps,
   grasping_env,
@@ -64,7 +65,7 @@ def maker(env) -> GraspMaker:
 def library(maker) -> StartStates:
   states, shares = make_grasps(maker, COUNT, scenes=1)  # as many postures as states
   assert all(0.05 < share <= 1 for share in shares.values())
-  return add_way(maker, states, COUNT)
+  return add_turned(maker, add_way(maker, states, COUNT), COUNT)
 
 
 def _start_all(env, library: StartStates, kind: str) -> int:
@@ -143,7 +144,21 @@ def test_many_open_hands_still_have_to_arrive_at_the_box(env, library) -> None:
   assert near.max() < 0.20
 
 
-@pytest.mark.parametrize("kind", ["near_box", "at_box", "in_hand"])
+def test_turned_hands_face_the_box_at_every_angle(env, library) -> None:
+  number = _start_all(env, library, "turned")
+  robot, side = env.scene["robot"], _side_at_box(env)
+  hands = robot.find_bodies("gripper_(left|right)_grasping_link")[0]
+  quat = robot.data.body_link_quat_w[:, hands][torch.arange(COUNT), side]
+  # Between the long side of the box and the plane that the fingers leave free.
+  long = matrix_from_quat(env.scene["box"].data.root_link_quat_w)[:, :, 0]
+  across = matrix_from_quat(quat)[:, :, 1]
+  angle = (long * across).sum(1).abs().clamp(max=1).asin()[:number]
+  assert torch.histc(angle, 3, 0, torch.pi / 2).min() > 0.12 * number
+  assert action_target(env, "grippers").min() > 0.0699
+  assert 0.06 < _in_hand(env)[:, 0].min() and _in_hand(env)[:, 0].max() < 0.18
+
+
+@pytest.mark.parametrize("kind", ["near_box", "turned", "at_box", "in_hand"])
 def test_hands_at_the_box_stand_still(env, library, kind) -> None:
   """The fingers have 5 to 15 mm of room, so a hand that still sways spoils the start."""
   number = _start_all(env, library, kind)
@@ -355,7 +370,7 @@ def test_grasps_hold_after_the_reset_of_a_training(library, tmp_path) -> None:
   env.reset(seed=0)
   kind = env.event_manager.get_term_cfg("starts").func.kind
   held = (kind == KINDS.index("in_hand")) | (kind == KINDS.index("over_crate"))
-  assert held.sum() > 10
+  assert held.sum() > 4  # one of many kinds
   before = _in_hand(env)[held]
   _wait(env, 2.0)
   slips = (_in_hand(env)[held] - before).norm(dim=1)

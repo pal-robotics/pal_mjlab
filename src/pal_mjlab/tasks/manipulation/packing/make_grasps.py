@@ -7,7 +7,8 @@ The robot stands upright with an arm somewhere in front of it. For a start of th
 is kept if the hand stands still, can go there, close and lift the box. The moment before it
 lifts is a start of the kind `in_hand`, with the box still resting on the table. On the way there
 from the real start, the open hand is still 10 to 25 cm from the box in `near_box`, and more
-in `far_from_box`.
+in `far_from_box`. In `turned` it is 8 to 12 cm back along its fingers from where it can
+close, and turned about them by up to a quarter turn to either side.
 
 For the others, a box appears between the open fingers in a random turn, the gripper closes,
 and the arm shakes. A grasp that holds, and for 2 s more, is a start of the kind `in_hand`
@@ -35,6 +36,7 @@ from mjlab.utils.lab_api.math import (
   quat_apply,
   quat_apply_inverse,
   quat_box_minus,
+  quat_from_angle_axis,
   quat_from_matrix,
   quat_mul,
 )
@@ -82,6 +84,8 @@ class MakeGraspsCfg:
   work more often than random ones. Everything at the table is made anew."""
   add_way_to: Path | None = None
   """Take the other kinds from this library, instead of making them."""
+  add_turned_to: Path | None = None
+  """Take all kinds but `turned` from this library, instead of making them."""
   scenes: int = 4
   """In how many random scenes each posture is put. To prove it takes most of the time."""
   film: Path | None = None
@@ -198,17 +202,38 @@ def add_way(maker: GraspMaker, library: StartStates, count: int) -> StartStates:
         away[kind].append(distance[rows])
     print(*(f"{sum(map(len, away[k])):,} {KINDS[k]}" for k in numbers), flush=True)
   way = [
-    StartStates.join(made[kind]).take(_evenly(torch.cat(away[kind]), count))
+    StartStates.join(made[kind]).take(_evenly(torch.cat(away[kind]) / 0.01, count))
     for kind in numbers
   ]
   return StartStates.join([*way, library])
 
 
-def _evenly(distances: torch.Tensor, count: int) -> torch.Tensor:
-  """Which `count` to take so that every centimetre has as many, as far as there are."""
-  centimetre = (100 * distances).long()
-  order = centimetre.argsort(stable=True)
-  first = torch.searchsorted(centimetre[order], centimetre[order])
+def add_turned(maker: GraspMaker, library: StartStates, count: int) -> StartStates:
+  """The library with `count` open hands that are turned away from their box, evenly over
+  the angles. What it had of this kind is replaced."""
+  turned = KINDS.index("turned")
+  library = library.take(library.kind != turned)
+  goals = library.take(library.kind == KINDS.index("at_box"))
+  goals = goals.take(maker.at_place(goals))
+  made: list[StartStates] = []
+  angles: list[torch.Tensor] = []
+  while sum(map(len, made)) < 1.25 * count:
+    chosen = torch.randint(len(goals), (len(maker.everyone),), device=goals.kind.device)
+    states, angle, _ = maker.turn(goals.take(chosen))
+    made.append(states.take(states.kind == turned))
+    angles.append(angle[states.kind == turned])
+    print(f"{sum(map(len, made)):,} turned", flush=True)
+  # Every five degrees.
+  parts = torch.cat(angles) / math.radians(5) + 36
+  return StartStates.join([StartStates.join(made).take(_evenly(parts, count)), library])
+
+
+def _evenly(values: torch.Tensor, count: int) -> torch.Tensor:
+  """Which `count` to take so that there are as many from every whole number to the next,
+  as far as there are."""
+  number = values.long()
+  order = number.argsort(stable=True)
+  first = torch.searchsorted(number[order], number[order])
   rank = torch.arange(len(order), device=order.device) - first
   return order[rank.argsort(stable=True)[:count]]
 
@@ -331,6 +356,48 @@ class GraspMaker:
       kind = torch.where(distance < _NEAR[1], near, far)
       states.values["kind"] = torch.where(good & (distance > _NEAR[0]), kind, 0)
       yield states, distance
+
+  def at_place(self, states: StartStates) -> torch.Tensor:
+    """(n,) whether the hand of a state at the box is where it can close already."""
+    found = []
+    for rows in torch.arange(len(states), device=self.env.device).split(
+      len(self.everyone)
+    ):
+      start_at(self.env, self.everyone[: len(rows)], states, rows)
+      side = self._nearer_hand()
+      found.append((self._in_hand(side)[:, 0] < 0.035)[: len(rows)])
+    return torch.cat(found)
+
+  def turn(self, goals: StartStates) -> tuple[StartStates, torch.Tensor, torch.Tensor]:
+    """Take the hand of these states at the box back and turn it about its fingers: the
+    states, by which angle, and where the hand came from, (n, 7) in the world. Those that
+    are not free, still or in balance have the kind 0."""
+    env, everyone = self.env, self.everyone
+    start_at(env, everyone, goals, everyone)
+    side, box = self._nearer_hand(), self.box.data.root_link_pos_w.clone()
+    place = self.hand(side).clone()
+    out = matrix_from_quat(place[:, 3:])[:, :, 0]
+    draw = torch.rand((2, env.num_envs), device=env.device)
+    goal = place.clone()
+    goal[:, :3] -= (0.08 + 0.04 * draw[0])[:, None] * out
+    turn = quat_from_angle_axis(math.pi * (draw[1] - 0.5), out)
+    goal[:, 3:] = quat_mul(turn, place[:, 3:])
+    self._drive(side, goal, 150)
+    self._wait(150)
+    states, hand = StartStates.capture(env, everyone), self.hand(side).clone()
+    good = (self._moves(side) < _STILL) & self._stands() & ~self._touches("table")
+    good &= (self.box.data.root_link_pos_w - box).norm(dim=1) < 0.002
+    # Joints at their limits may have kept it from going there.
+    back = ((place - hand)[:, :3] * out).sum(1)
+    good &= (0.07 < back) & (back < 0.13)
+    good &= (matrix_from_quat(hand[:, 3:])[:, :, 0] * out).sum(1) > 0.985
+    angle = (quat_box_minus(hand[:, 3:], place[:, 3:]) * out).sum(1)
+    states.values["kind"] = torch.where(good, KINDS.index("turned"), 0)
+    return states, angle, place
+
+  def _nearer_hand(self) -> torch.Tensor:
+    away = self.box.data.root_link_pos_w[:, None] - self._all_hands()[..., :3]
+    return away.norm(dim=2).argmin(1)
 
   def _rest(self) -> dict[str, torch.Tensor]:
     """The real start once the robot stands still, a row for every robot."""
@@ -899,15 +966,18 @@ def main(cfg: MakeGraspsCfg) -> None:
   env = grasping_env(cfg.robots, cfg.device)
   env.reset(seed=cfg.seed)
   maker = GraspMaker(env)
-  if cfg.add_way_to:
-    library = StartStates.load(cfg.add_way_to, cfg.device)
+  ready = cfg.add_turned_to or cfg.add_way_to
+  if ready:
+    library = StartStates.load(ready, cfg.device)
   else:
     known = StartStates.load(cfg.renew, cfg.device) if cfg.renew else None
     library, shares = make_grasps(maker, cfg.count, cfg.scenes, known)
     worked = ", ".join(f"{share:.0%} {kind}" for kind, share in shares.items())
     print(f"Of the tries worked {worked}.")
   library.save(cfg.out)  # In case the rest is cut off.
-  library = add_way(maker, library, cfg.count)
+  if not cfg.add_turned_to:
+    library = add_way(maker, library, cfg.count)
+  library = add_turned(maker, library, cfg.count)
   library.save(cfg.out)
   counts = torch.bincount(library.kind, minlength=len(KINDS)).tolist()
   kinds = ", ".join(f"{n:,} {k}" for n, k in zip(counts, KINDS, strict=True) if n)
