@@ -299,6 +299,23 @@ def test_a_file_knows_its_kinds_by_name(held, tmp_path) -> None:
   assert again.kind.tolist() == [KINDS.index("in_hand"), KINDS.index("real")]
 
 
+def test_a_library_from_before_tables_were_turned_has_square_ones(
+  held, tmp_path
+) -> None:
+  file = tmp_path / "states.pt"
+  held[0].save(file)
+  content = torch.load(file, weights_only=True)
+  assert content["values"].pop("layout/table_turn").abs().max() > 0.01
+  assert content["values"].pop("layout/table_aside").abs().max() > 0.01
+  torch.save(content, file)
+
+  again = StartStates.load(file, get_test_device())
+
+  assert again.values.keys() == held[0].values.keys()
+  assert not again.values["layout/table_turn"].any()
+  assert not again.values["layout/table_aside"].any()
+
+
 def test_a_file_without_names_is_refused(held, tmp_path) -> None:
   torch.save(held[0].values, tmp_path / "old.pt")
   with pytest.raises(ValueError, match="kinds"):

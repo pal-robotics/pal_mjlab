@@ -14,7 +14,12 @@ from mjlab.managers.event_manager import (
   _EXPANDED_WITH,
   recompute_groups,
 )
-from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply, yaw_quat
+from mjlab.utils.lab_api.math import (
+  matrix_from_quat,
+  quat_apply,
+  quat_apply_inverse,
+  yaw_quat,
+)
 from mujoco_warp import SetConstGroup
 from packing_env import make_packing_env, packing_env_cfg
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
@@ -65,14 +70,29 @@ def _crate_place(env) -> torch.Tensor:
   return poses[torch.arange(env.num_envs), env.extras["packing"]["crate"]]
 
 
+def _from_table(env, points: torch.Tensor) -> torch.Tensor:
+  """(n, p, 2) points from the robot's origin, now from the middle of the table's near edge:
+  metres in from it, and to the left."""
+  ids, data = env.scene["table"].indexing.mocap_id, env.sim.data
+  pos = data.mocap_pos[:, ids].reshape(-1, 3) - env.scene.env_origins
+  quat = data.mocap_quat[:, ids].reshape(-1, 1, 4).expand(-1, points.shape[1], 4)
+  way = torch.nn.functional.pad(points - pos[:, None, :2], (0, 1))
+  return quat_apply_inverse(quat, way)[..., :2]
+
+
 def _table(env) -> tuple[torch.Tensor, ...]:
-  """Its height, depth, width and near edge, from the model."""
-  table, model = env.scene["table"], env.sim.model
-  top = table.indexing.geom_ids[0]
+  """Its height, depth and width, how far its near edge is from the robot, how far its middle
+  is to the left of it, and its turn in degrees, from the model."""
+  model, top = env.sim.model, env.scene["table"].indexing.geom_ids[0]
   middle, half = model.geom_pos[:, top], model.geom_size[:, top]
-  edge = env.sim.data.mocap_pos[:, table.indexing.mocap_id, 0]
-  edge = edge - env.scene.env_origins[:, 0] + middle[:, 0] - half[:, 0]
-  return middle[:, 2] + half[:, 2], 2 * half[:, 0], 2 * half[:, 1], edge
+  assert torch.allclose(middle[:, 0], half[:, 0]), "it does not begin at its near edge"
+  origin, ahead = _from_table(
+    env,
+    torch.tensor([[0.0, 0.0], [1.0, 0.0]], device=env.device).repeat(len(half), 1, 1),
+  ).unbind(1)
+  x, y = (ahead - origin).unbind(1)
+  sizes = middle[:, 2] + half[:, 2], 2 * half[:, 0], 2 * half[:, 1]
+  return *sizes, -origin[:, 0], -origin[:, 1], -torch.rad2deg(torch.atan2(y, x))
 
 
 def _outline(pose: torch.Tensor, half: torch.Tensor, number: int) -> torch.Tensor:
@@ -99,9 +119,9 @@ def test_what_is_drawn_stays_in_its_range(env) -> None:
   bodies = torch.cat([crate.indexing.body_ids for crate in crates])
   floors = [c.indexing.geom_ids[c.find_geoms("floor_collision")[0][0]] for c in crates]
   floors, box = torch.stack(floors), env.scene["box"].indexing
-  names = ("table_height", "table_depth", "table_width", "table_edge", "box_long")
-  names += ("box_short", "box_short", "box_mass", "crate_weight", "crate_friction")
-  names += ("box_ahead", "box_aside", "rim")
+  names = ("table_height", "table_depth", "table_width", "table_edge", "table_aside")
+  names += ("table_turn", "box_long", "box_short", "box_short", "box_mass")
+  names += ("crate_weight", "crate_friction", "box_ahead", "box_aside", "rim")
 
   rows, own = [], []
   for _ in range(2000):
@@ -109,7 +129,9 @@ def test_what_is_drawn_stays_in_its_range(env) -> None:
     layout = env.extras["packing"]
     used = layout["crate"]
     table, sides = torch.stack(_table(env), 1), 2 * _box_half(env)
+    # From the robot, but along the sides of the table.
     place = qpos[:, box.free_joint_q_adr[:2]] - env.scene.env_origins[:, :2]
+    place = _from_table(env, place[:, None])[:, 0] + table[:, 3:5]
     mass = model.body_mass[:, box.body_ids]
     crate = torch.stack(
       [
@@ -125,7 +147,7 @@ def test_what_is_drawn_stays_in_its_range(env) -> None:
   rows = torch.cat(rows)
 
   values, kept = rows[:, : len(names)], rows[:, len(names) :]
-  assert torch.equal(kept, values[:, [0, 4, 5, 6]]), "the layout is not what was built"
+  assert torch.equal(kept, values[:, [0, 6, 7, 8]]), "the layout is not what was built"
   assert values[:, -1].max() <= RANGES.highest_rim + 1e-5
   for name, value in zip(names[:-1], values.unbind(1), strict=False):
     first, last = getattr(RANGES, name)
@@ -158,7 +180,7 @@ def test_box_starts_beside_the_crate(env) -> None:
   crate_half = torch.tensor([[LENGTH / 2, WIDTH / 2]], device=env.device)
   for _ in range(100):
     arrange(env, everyone, RANGES)
-    height, depth, width, edge = _table(env)
+    height, depth, width, *_ = _table(env)
     box, half = _place(env, "box"), _box_half(env)
     crate = _crate_place(env)
     around_box = _outline(box, half[:, :2], 21)
@@ -170,9 +192,11 @@ def test_box_starts_beside_the_crate(env) -> None:
       box[:, :3] - crate[:, :3],
     )
     assert (aside[:, :2].abs() > crate_half).any(1).all(), "a box is in the crate"
-    assert (around_box[..., 0] - edge[:, None]).min() > 0.02 - 1e-4
-    assert ((edge + depth)[:, None] - around_box[..., 0]).min() > 0.02 - 1e-4
-    assert ((width / 2)[:, None] - around_box[..., 1].abs()).min() > 0.02 - 1e-4
+    for around, free in ((around_box, 0.02), (around_crate, -0.04)):
+      inwards, left = _from_table(env, around).unbind(-1)
+      assert inwards.min() > free - 1e-4
+      assert (depth[:, None] - inwards).min() > free - 1e-4
+      assert ((width / 2)[:, None] - left.abs()).min() > free - 1e-4
     assert torch.allclose(box[:, 2], height + half[:, 2], atol=2e-3)
 
 
@@ -182,8 +206,7 @@ def test_box_can_be_grasped(env) -> None:
   robot = env.scene["robot"]
   box = env.scene["box"].data.root_link_pos_w.clone()
   place = box - env.scene.env_origins
-  assert (place[:, 0] > 0.2).all() and (place[:, 0] < 0.8).all()
-  assert (place[:, 1].abs() < 0.6).all()
+  assert (place[:, 0] > 0.1).all() and (place[:, :2].norm(dim=1) < 1.0).all()
 
   waist = robot.find_joints("pelvis_2_joint")[0]
   torso = robot.find_bodies(TORSO_D435I.body.split("/")[1])[0][0]
@@ -252,7 +275,7 @@ def test_nothing_moves_by_itself(env) -> None:
 def test_a_layout_can_be_built_again_for_another_robot(env) -> None:
   env.reset()
   layout = {name: value.clone() for name, value in env.extras["packing"].items()}
-  box, crate = _place(env, "box"), _crate_place(env)
+  box, crate, table = _place(env, "box"), _crate_place(env), _table(env)
   others = torch.arange(env.num_envs, device=env.device).roll(1)
 
   build(env, others, layout, box, crate)
@@ -261,7 +284,8 @@ def test_a_layout_can_be_built_again_for_another_robot(env) -> None:
     assert torch.equal(env.extras["packing"][name][others], value), name
   assert torch.allclose(_place(env, "box")[others], box, atol=1e-5)
   assert torch.allclose(_crate_place(env)[others], crate, atol=1e-5)
-  assert torch.allclose(_table(env)[0][others], layout["table_height"])
+  for now, before in zip(_table(env), table, strict=True):
+    assert torch.allclose(now[others], before, atol=1e-3)
   parked = torch.stack([_place(env, name)[:, 0] for name in CRATE_ENTITIES], 1) < -25
   assert (parked.sum(1) == len(CRATES) - 1).all()
 
@@ -357,6 +381,8 @@ def test_a_range_without_width_fixes_its_value(env) -> None:
   fixed = PackingRanges(
     table_height=(0.75, 0.75),
     table_edge=(0.3, 0.3),
+    table_aside=(0.05, 0.05),
+    table_turn=(10.0, 10.0),
     box_long=(0.1, 0.1),
     box_mass=(0.2, 0.2),
     box_ahead=(0.45, 0.45),
@@ -365,13 +391,16 @@ def test_a_range_without_width_fixes_its_value(env) -> None:
   )
   arrange(env, torch.arange(env.num_envs, device=env.device), fixed)
 
-  height, _, _, edge = _table(env)
+  height, _, _, *stands = _table(env)
   assert torch.allclose(height, torch.full_like(height, 0.75))
-  assert torch.allclose(edge, torch.full_like(edge, 0.3))
+  for value, wanted in zip(stands, (0.3, 0.05, 10.0), strict=True):
+    assert torch.allclose(value, torch.full_like(value, wanted), atol=1e-3)
   assert torch.allclose(2 * _box_half(env)[:, 0], torch.full_like(height, 0.1))
-  assert torch.allclose(_place(env, "box")[:, 0], torch.full_like(height, 0.45))
+  inwards = _from_table(env, _place(env, "box")[:, None, :2])[:, 0, 0]
+  assert torch.allclose(inwards, torch.full_like(height, 0.45 - 0.3), atol=1e-4)
   assert (env.extras["packing"]["crate"] == OWN).all()
-  assert torch.allclose(_crate_place(env)[:, 3], torch.full_like(height, 0.5**0.5))
+  half_turn = torch.deg2rad(torch.full_like(height, (90.0 + 10.0) / 2))
+  assert torch.allclose(_crate_place(env)[:, 3], half_turn.cos())
 
 
 def test_the_scene_has_the_entities_of_the_plan() -> None:

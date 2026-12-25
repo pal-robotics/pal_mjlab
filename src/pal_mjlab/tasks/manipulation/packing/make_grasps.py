@@ -96,6 +96,8 @@ class MakeGraspsCfg:
   device: str = "cuda:0"
 
 
+_RANGES = PackingRanges(table_aside=(0.0, 0.0), table_turn=(0.0, 0.0))
+"""Whether a table fits under a grasp is only worked out for one that stands square."""
 SIDES = ("left", "right")
 _AWAY = 10.0
 """Metres ahead, where table and crate are while a grasp is made."""
@@ -122,7 +124,7 @@ def grasping_env(num_envs: int, device: str) -> ManagerBasedRlEnv:
     scene=packing_scene_cfg(num_envs),
     observations={},
     actions={"upper_body": UpperBodyActionCfg(), "grippers": GripperActionCfg()},
-    events=packing_events(PackingRanges()),
+    events=packing_events(_RANGES),
     sim=packing_sim_cfg(),
     decimation=4,
     episode_length_s=math.inf,
@@ -428,7 +430,7 @@ class GraspMaker:
     lowest = states.over_table() + found["layout/table_height"]
     fits = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     for _ in range(24):
-      arrange(env, everyone, PackingRanges())
+      arrange(env, everyone, _RANGES)
       drawn = StartStates.capture(env, everyone).values
       trial = {k: v for k, v in drawn.items() if k.startswith(_SCENE)}
       trial = {**states.values, **trial}
@@ -537,7 +539,7 @@ class GraspMaker:
     env, everyone = self.env, self.everyone
     env.sim.reset(everyone)
     env.scene.reset(everyone)
-    arrange(env, everyone, PackingRanges())
+    arrange(env, everyone, _RANGES)
     ahead = _AWAY + env.scene.env_origins[:, 0]
     env.sim.data.mocap_pos[:, env.scene["table"].indexing.mocap_id, 0] = ahead
     for number, name in enumerate((*CRATE_ENTITIES, "box")):
@@ -629,7 +631,7 @@ class GraspMaker:
     )
     good &= ((enters > -0.029) | (enters > leaves)).all(1)
     table = goal[:, 2:3] - over
-    low, high = PackingRanges().table_height
+    low, high = _RANGES.table_height
     good = good.view(number, tries) & (low <= table) & (table <= high)
     first = good.float().argmax(1)
     chosen = self.everyone, first
@@ -671,12 +673,12 @@ class GraspMaker:
     axes = matrix_from_quat(crate[:, 3:]).mT @ matrix_from_quat(box[:, 3:])
     reach = (axes.abs() @ trial["layout/box_half"][..., None])[..., 0]
     gap = away[:, :2] - reach[:, :2] - away.new_tensor([LENGTH / 2, WIDTH / 2])
-    low_enough = height + crate_height(self.env) <= PackingRanges().highest_rim
+    low_enough = height + crate_height(self.env) <= _RANGES.highest_rim
     return low_enough & (gap.amax(1) >= 0.05) & self._is_on_table(trial)
 
   def _put_crate_under(self, trial: dict[str, torch.Tensor]) -> torch.Tensor:
     """Move table and crate so that the box is over the opening. Whether that can be."""
-    ranges, box = PackingRanges(), trial["box/pose"]
+    ranges, box = _RANGES, trial["box/pose"]
     table, edge, depth, width = (
       trial[f"layout/table_{name}"] for name in ("height", "edge", "depth", "width")
     )

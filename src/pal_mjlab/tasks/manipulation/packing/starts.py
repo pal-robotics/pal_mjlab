@@ -152,6 +152,8 @@ class StartStates:
     values, names = content["values"], content["kinds"]
     numbers = torch.tensor([KINDS.index(name) for name in names], device=device)
     values["kind"] = numbers[values["kind"]]
+    for name in ("layout/table_aside", "layout/table_turn"):  # Once there were none.
+      values.setdefault(name, torch.zeros_like(values["layout/table_edge"]))
     return cls(values)
 
 

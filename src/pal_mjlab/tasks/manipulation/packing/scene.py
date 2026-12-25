@@ -74,13 +74,18 @@ _VIEW_HEIGHTS = (0.65, 0.75, 0.85, 0.95)
 
 @dataclass(frozen=True)
 class PackingRanges:
-  """Metres, kilograms and degrees, drawn evenly. Places are from the robot's origin."""
+  """Metres, kilograms and degrees, drawn evenly. Places are from the robot's origin, along
+  and across the table."""
 
   table_height: tuple[float, float] = (0.70, 0.90)
   table_depth: tuple[float, float] = (0.65, 0.85)
   table_width: tuple[float, float] = (1.3, 1.7)
   table_edge: tuple[float, float] = (0.25, 0.35)
   """How far ahead its near edge is."""
+  table_aside: tuple[float, float] = (-0.10, 0.10)
+  """How far its middle is to the left of the robot."""
+  table_turn: tuple[float, float] = (-10.0, 10.0)
+  """About the robot, with all that is on it: nobody stands square to a table."""
   box_long: tuple[float, float] = (0.08, 0.15)
   box_short: tuple[float, float] = (0.04, 0.06)
   """Each of the other two sides."""
@@ -303,9 +308,9 @@ def build(
   table = scene["table"].indexing.geom_ids
   sizes = (layout[f"table_{size}"] for size in ("height", "depth", "width"))
   model.geom_pos[rows, table], model.geom_size[rows, table] = table_parts(*sizes)
-  edge = layout["table_edge"]
-  ahead = torch.stack([edge, 0 * edge, 0 * edge], 1)
-  _put(env, env_ids, "table", _pose(ahead, 0 * edge))
+  edge, aside, turn = (layout[f"table_{name}"] for name in ("edge", "aside", "turn"))
+  place = _about_robot(torch.stack([edge, aside, 0 * edge], 1), turn)
+  _put(env, env_ids, "table", _pose(place, 0 * edge))
 
   half, mass = layout["box_half"], layout["box_mass"]
   squares = half**2
@@ -395,6 +400,8 @@ def _draw_layout(
     "table_depth": _between(*ranges.table_depth, row),
     "table_width": _between(*ranges.table_width, row),
     "table_edge": _between(*ranges.table_edge, row),
+    "table_aside": _between(*ranges.table_aside, row),
+    "table_turn": torch.deg2rad(_between(*ranges.table_turn, row)),
     "box_half": torch.stack(sides, 1) / 2,
     "box_mass": _between(*ranges.box_mass, row),
     "crate_weight": _between(*ranges.crate_weight, row),
@@ -408,10 +415,12 @@ def _draw_places(
   """Where the box and the crate stand, (n, 3) each: x, y and radians.
 
   The first of many places that is free, in reach and in view gets the box. Where there is
-  none, the crate goes to the far corner of the table, and the box tries again.
+  none, the crate goes to the far corner of the table, and the box tries again. All of it is
+  worked out along and across the table, and turned with it at the end.
   """
   depth, edge = layout["table_depth"], layout["table_edge"]
   end, side = edge + depth, layout["table_width"] / 2
+  right, left = layout["table_aside"] - side, layout["table_aside"] + side
   turn = torch.deg2rad(_between(*ranges.crate_turn, edge))
   # The crate's corners stay on the table. On a table too shallow for that it is in the
   # middle, and they stand out by 4 cm at most.
@@ -421,10 +430,10 @@ def _draw_places(
   low, high = ranges.crate_ahead
   x = _between_these(edge + reach, end - reach, low, high)
   low, high = ranges.crate_aside
-  y = _between_these(aside - side, side - aside, low, high)
+  y = _between_these(right + aside, left - aside, low, high)
   crate = torch.stack([x, y, turn], 1)
   far = torch.stack(
-    [end - reach, torch.where(y < 0, aside - side, side - aside), turn], 1
+    [end - reach, torch.where(y < 0, right + aside, left - aside), turn], 1
   )
 
   rim = layout["table_height"] + heights[layout["crate"]]
@@ -433,7 +442,8 @@ def _draw_places(
     other, _ = _draw_box(layout, far, rim, ranges)
     box = torch.where(fits[:, None], box, other)
     crate = torch.where(fits[:, None], crate, far)
-  return box, crate
+  turn = layout["table_turn"]
+  return _about_robot(box, turn), _about_robot(crate, turn)
 
 
 def _between_these(
@@ -450,7 +460,7 @@ def _draw_box(
   rim: torch.Tensor,
   ranges: PackingRanges,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-  """A place for the box, (n, 3), and whether it is a good one."""
+  """A place for the box, (n, 3), along and across the table, and whether it is good."""
   half, edge = layout["box_half"], layout["table_edge"][:, None]
   tries = half.new_zeros((len(half), _CANDIDATES))
   x, y = _between(*ranges.box_ahead, tries), _between(*ranges.box_aside, tries)
@@ -463,14 +473,17 @@ def _draw_box(
     _to_rectangle(corners, crate, crate_half),
     _to_rectangle(_corners(crate, crate_half), places, half[:, None, :2]),
   )
-  ahead, sideways = corners[..., 0], corners[..., 1].abs()
+  ahead = corners[..., 0]
+  sideways = (corners[..., 1] - layout["table_aside"][:, None, None]).abs()
   end, side = edge + layout["table_depth"][:, None], layout["table_width"][:, None] / 2
   to_edge = torch.stack(
     [ahead.amin(-1) - edge, end - ahead.amax(-1), side - sideways.amax(-1)]
   )
   room = torch.minimum(gap - _TO_CRATE, to_edge.amin(0) - _TO_EDGE)
   up = (layout["table_height"] + half[:, 2])[:, None].expand_as(x)
-  good = (room >= 0) & _can_be_seen(torch.stack([x, y, up], -1), crate, rim[:, None])
+  turn = layout["table_turn"][:, None]
+  seen = torch.cat([_about_robot(places, turn)[..., :2], up[..., None]], -1)
+  good = (room >= 0) & _can_be_seen(seen, _about_robot(crate, turn), rim[:, None])
   best = torch.where(good, torch.inf, room).argmax(1)
   rows = torch.arange(len(half), device=half.device)
   return places[rows, best], good[rows, best]
@@ -480,6 +493,13 @@ def _turned(points: torch.Tensor, turn: torch.Tensor) -> torch.Tensor:
   x, y = points.unbind(-1)
   return torch.stack(
     [turn.cos() * x - turn.sin() * y, turn.sin() * x + turn.cos() * y], -1
+  )
+
+
+def _about_robot(place: torch.Tensor, turn: torch.Tensor) -> torch.Tensor:
+  """Places (..., 3), x, y and radians, turned about the robot's origin."""
+  return torch.cat(
+    [_turned(place[..., :2], turn), (place[..., 2] + turn)[..., None]], -1
   )
 
 
