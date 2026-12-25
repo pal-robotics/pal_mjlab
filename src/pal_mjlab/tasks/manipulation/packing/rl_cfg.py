@@ -64,6 +64,7 @@ def packing_camera_ppo_cfg() -> ImagePolicyCfg:
       lam=true_state.lam,
       entropy_coef=true_state.entropy_coef,
       where_points={"box": 0, "crate": 3},
+      where_turns={"crate": 6, "box": 8},
       where_in_view={"box": 0},
       seeing_passes=2,
     ),

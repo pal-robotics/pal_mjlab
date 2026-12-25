@@ -93,7 +93,7 @@ def test_the_groups_and_their_shapes(env) -> None:
   assert found == {
     "own": ((ROBOTS, 118), torch.float32),
     "critic": ((ROBOTS, 171), torch.float32),
-    "where": ((ROBOTS, 8), torch.float32),
+    "where": ((ROBOTS, 10), torch.float32),
     "patches": ((ROBOTS, 448, 384), torch.float16),
     "fresh": ((ROBOTS, 1), torch.bool),
     "in_view": ((ROBOTS, 1), torch.bool),

@@ -58,6 +58,13 @@ def box_axes(env: ManagerBasedRlEnv) -> torch.Tensor:
   return _seen_level(env, axes).flatten(1)
 
 
+def box_turn(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """(n, 2) for a box that lies flat, cosine and sine of twice the angle of its long side,
+  which looks the same from both ends. The more it stands on end, the closer to 0."""
+  x, y = box_axes(env)[:, :2].unbind(1)
+  return torch.stack([x * x - y * y, 2 * x * y], 1)
+
+
 def box_speed(env: ManagerBasedRlEnv) -> torch.Tensor:
   """(n, 6) m/s and rad/s."""
   speeds = env.scene["box"].data.root_link_vel_w.unflatten(1, (2, 3))
@@ -142,9 +149,11 @@ def way_left(env: ManagerBasedRlEnv) -> torch.Tensor:
 
 
 def where(env: ManagerBasedRlEnv) -> torch.Tensor:
-  """(n, 8) what a policy that sees images is also asked for while it trains: the places of
-  box and crate, and the crate's turn, a tenth of it to be of the size of the others."""
-  return torch.cat([box_place(env), crate_place(env), 0.1 * crate_turn(env)], 1)
+  """(n, 10) what a policy that sees images is also asked for while it trains: the places of
+  box and crate, and how the crate and the box are turned, a tenth of it to be of the size
+  of the others."""
+  turns = torch.cat([crate_turn(env), box_turn(env)], 1)
+  return torch.cat([box_place(env), crate_place(env), 0.1 * turns], 1)
 
 
 def box_in_picture(env: ManagerBasedRlEnv) -> torch.Tensor:

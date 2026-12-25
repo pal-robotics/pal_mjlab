@@ -90,7 +90,7 @@ def test_the_observations_and_their_order(env) -> None:
     "own": list(OWN.items()),
     "state": list(STATE.items()),
     "critic": list((OWN | STATE).items()),
-    "where": [("where", 8)],
+    "where": [("where", 10)],
   }
   assert load_rl_cfg(TASK).obs_groups == {
     "actor": ("own", "state"),
@@ -255,7 +255,32 @@ def test_where_is_what_the_camera_task_has_to_say(env) -> None:
   assert torch.allclose(where[:, 3:6], crate[:, :3] - base, atol=1e-3)
   angle = 2 * torch.atan2(crate[:, 6], crate[:, 3])
   turn = 0.1 * torch.stack([(2 * angle).cos(), (2 * angle).sin()], 1)
-  assert torch.allclose(where[:, 6:], turn, atol=1e-3)
+  assert torch.allclose(where[:, 6:8], turn, atol=1e-3)
+  box = env.scene["box"].data.root_link_quat_w  # It lies flat at a reset.
+  angle = 2 * torch.atan2(box[:, 3], box[:, 0])
+  turn = 0.1 * torch.stack([(2 * angle).cos(), (2 * angle).sin()], 1)
+  assert torch.allclose(where[:, 8:], turn, atol=1e-3)
+
+
+def test_the_turn_of_a_box_however_it_is_held(env) -> None:
+  """Its long side points somewhere: from which end is the same, and on end it has no turn."""
+  env.reset(seed=0)
+  box = env.scene["box"]
+
+  def turn_of(*euler: float) -> torch.Tensor:
+    angles = torch.tensor([euler], device=env.device).expand(env.num_envs, 3)
+    pose = torch.cat([box.data.root_link_pos_w, quat_from_euler_xyz(*angles.mT)], 1)
+    box.write_root_link_pose_to_sim(pose)
+    env.sim.forward()
+    env.scene.update(0.0)
+    return seen.box_turn(env)
+
+  some, end = turn_of(0.0, 0.0, 0.5), turn_of(0.0, 0.0, 0.5 + math.pi)
+  assert torch.allclose(some, end, atol=1e-3)
+  wanted = torch.tensor([math.cos(1.0), math.sin(1.0)], device=env.device)
+  assert torch.allclose(some, wanted.expand_as(some), atol=1e-3)
+  assert torch.allclose(turn_of(1.2, 0.0, 0.5), some, atol=1e-3), "rolled about it"
+  assert turn_of(0.0, math.pi / 2, 0.5).abs().max() < 1e-3, "standing on end"
 
 
 def test_stages_of_the_way(env) -> None:
