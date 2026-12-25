@@ -10,6 +10,7 @@ from mjlab.utils.lab_api.math import quat_apply_inverse
 from pal_mjlab.robots import get_kangaroo_payload_spec
 
 TASK = "Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated"
+ROUGH_TASK = "Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated"
 MAX_BOX_MASS = 5.0
 
 
@@ -188,3 +189,18 @@ def test_payload_com_is_randomized_per_hand():
     assert not torch.allclose(ipos[:, 0], ipos[:, 1])  # Independent per hand.
   finally:
     env.close()
+
+
+def test_rough_payload_task_matches_flat_payload_setup():
+  """The rough variant trains the same box, arm and mass handling on rough terrain."""
+  flat = load_env_cfg(TASK)
+  rough = load_env_cfg(ROUGH_TASK)
+  assert rough.scene.terrain is not None
+  assert rough.scene.terrain.terrain_type == "generator"
+  for name in ("payload_mass", "payload_mass_change", "payload_com"):
+    assert rough.events[name] == flat.events[name], name
+  assert rough.actions["arm_hold"] == flat.actions["arm_hold"]
+  for group in ("actor", "critic"):
+    assert "payload_mass" in rough.observations[group].terms
+  robot = rough.scene.entities["robot"]
+  assert robot.spec_fn is get_kangaroo_payload_spec

@@ -20,6 +20,7 @@ KANGAROO_VELOCITY_TASKS = (
   "Mjlab-Velocity-Rough-Pal-Kangaroo",
   "Mjlab-Velocity-Rough-Pal-Kangaroo-Grippers-Leg-Pelvis-Actuated",
   "Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Actuated",
+  "Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated",
   "Mjlab-Velocity-Rough-Pal-Kangaroo-Lower-Body",
   "Mjlab-Velocity-Stairs-Pal-Kangaroo",
 )

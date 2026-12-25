@@ -855,7 +855,20 @@ def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
   The total mass is observed by the critic exactly and by the actor with noise,
   so on hardware an approximate value (0 without box) is enough.
   """
-  cfg = pal_kangaroo_flat_env_cfg(play)
+  return _leg_and_pelvis_payload(pal_kangaroo_flat_env_cfg(play), play)
+
+
+def pal_kangaroo_leg_and_pelvis_payload_rough_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Rough terrain counterpart of ``pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg``."""
+  return _leg_and_pelvis_payload(pal_kangaroo_rough_env_cfg(play), play)
+
+
+def _leg_and_pelvis_payload(
+  cfg: ManagerBasedRlEnvCfg, play: bool
+) -> ManagerBasedRlEnvCfg:
+  """Add the held box (payload robot, mass / COM events, mass observation)."""
   cfg.scene.entities = {"robot": get_kangaroo_payload_robot_cfg()}
   cfg = _leg_and_pelvis_control_only(cfg, play)
 
