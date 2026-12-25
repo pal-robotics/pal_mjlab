@@ -64,6 +64,10 @@ type (Flat, Rough, Stairs) and a model variant:
      - Velocity
      - Rough
      - Simple
+   * - ``Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated``
+     - Velocity
+     - Rough
+     - Simple + payload
    * - ``Mjlab-Velocity-Rough-Pal-Kangaroo-Lower-Body``
      - Velocity
      - Rough
@@ -152,7 +156,9 @@ Payload task
 
 ``Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated`` trains the
 leg + pelvis policy to walk without a box, stand to pick a box up from table
-height, walk with it and stand to put it down. The arms are not driven by the
+height, walk with it and stand to put it down. Its rough terrain variant
+``Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated`` uses the same
+box, arm and mass handling. The arms are not driven by the
 policy (on the robot a separate arm controller moves them).
 
 - The box is modelled by two collision-free point masses
