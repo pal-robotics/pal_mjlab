@@ -378,7 +378,9 @@ def test_a_pass_for_seeing_teaches_to_see() -> None:
 def test_the_logged_error_is_of_rollouts_not_yet_learned_from() -> None:
   # Five passes over the same few robots teach their places by heart.
   env = PointAtTheMark()
-  alg = _runner(env, learning_rate=1e-3, schedule="fixed").alg
+  # As a turn, a mark's place is the double of the angle at which it is seen.
+  turns = {"mark": 0}
+  alg = _runner(env, learning_rate=1e-3, schedule="fixed", where_turns=turns).alg
   obs = env.get_observations()
   with torch.inference_mode():
     for _ in range(40):
@@ -386,7 +388,7 @@ def test_the_logged_error_is_of_rollouts_not_yet_learned_from() -> None:
       alg.process_env_step(obs, rewards, dones, extras)
     alg.compute_returns(obs)
   measured = alg.symmetry.compute_loss
-  errors, in_view = [], []
+  errors, in_view, turned = [], [], []
 
   def measure(actor, batch, size):
     loss = measured(actor, batch, size)
@@ -395,6 +397,14 @@ def test_the_logged_error_is_of_rollouts_not_yet_learned_from() -> None:
     shown = unpad_trajectories(batch.observations["in_view"], batch.masks)[..., 0]
     errors.append(wrong.median().item())
     in_view.append(wrong[shown].median().item())
+    told, true = (
+      torch.view_as_complex(x[..., :2].contiguous())
+      for x in (
+        actor.where.detach(),
+        unpad_trajectories(batch.observations["where"], batch.masks),
+      )
+    )
+    turned.append((told / true).angle().abs().rad2deg().median().item() / 2)
     return loss
 
   alg.symmetry.compute_loss = measure
@@ -405,6 +415,8 @@ def test_the_logged_error_is_of_rollouts_not_yet_learned_from() -> None:
   assert losses["mark_cm"] == pytest.approx(sum(errors[:4]) / 4, rel=1e-3)
   assert losses["mark_in_view_cm"] == pytest.approx(sum(in_view[:4]) / 4, rel=1e-3)
   assert losses["mark_in_view_cm"] > losses["mark_cm"] + 1, "those are far out"
+  assert losses["mark_turn_deg"] == pytest.approx(sum(turned[:4]) / 4, rel=1e-3)
+  assert 0 < losses["mark_in_view_turn_deg"] < 90
   assert sum(errors[-4:]) < 0.9 * sum(errors[:4])
 
 

@@ -29,8 +29,11 @@ class ImagePPO(PPO):
       own running spread.
     where_points: names of the points in `obs["where"]`, and the column where the x, y, z
       of each begin. How far off the network places them is logged in cm.
+    where_turns: names of the angles in `obs["where"]` that are the same after half a turn,
+      and the column where cosine and sine of the double of each begin, at any scale. How
+      far off the network turns them is logged in degrees.
     where_in_view: for some of these names, the column of `obs["in_view"]` that says whether
-      the point can be seen. The error is then also logged for these moments alone.
+      the thing can be seen. The error is then also logged for these moments alone.
     seeing_passes: how often each update goes over the rollout once more after PPO, for the
       `where` output alone.
     seeing_rate: learning rate of these passes.
@@ -47,6 +50,7 @@ class ImagePPO(PPO):
     storage: RolloutStorage,
     where_loss_coef: float = 1.0,
     where_points: dict[str, int] | None = None,
+    where_turns: dict[str, int] | None = None,
     where_in_view: dict[str, int] | None = None,
     seeing_passes: int = 0,
     seeing_rate: float = 1e-3,
@@ -60,7 +64,11 @@ class ImagePPO(PPO):
     # The update of rsl_rl has one place for another loss on the same batch. It is meant
     # for mirror symmetry, which recurrent policies cannot use.
     self.symmetry = _WhereLoss(
-      where_loss_coef, where_points or {}, where_in_view or {}, self.num_mini_batches
+      where_loss_coef,
+      where_points or {},
+      where_turns or {},
+      where_in_view or {},
+      self.num_mini_batches,
     )
 
   @staticmethod
@@ -84,7 +92,7 @@ class ImagePPO(PPO):
     self.actor.images = self.storage.images
     losses = super().update()
     losses["where"] = losses.pop("symmetry")
-    losses |= self.symmetry.errors_in_cm()
+    losses |= self.symmetry.take_errors()
     if self.seeing_passes:
       losses["seeing_kl"] = self._learn_to_see()
     self.storage.carry_over()
@@ -137,14 +145,20 @@ class ImagePPO(PPO):
     return super().load(loaded_dict, load_cfg, strict)
 
 
-def _wrong(actor: ImageModel, batch: RolloutStorage.Batch) -> torch.Tensor:
-  """How far the network's last `where` is from the truth, step by step."""
-  return actor.where - unpad_trajectories(batch.observations["where"], batch.masks)
-
-
 def _where_loss(actor: ImageModel, batch: RolloutStorage.Batch) -> torch.Tensor:
-  wrong = _wrong(actor, batch) / actor.where_spread
+  wrong = (actor.where - _truth(batch)) / actor.where_spread
   return F.smooth_l1_loss(wrong, torch.zeros_like(wrong), beta=0.1)
+
+
+def _truth(batch: RolloutStorage.Batch) -> torch.Tensor:
+  """What the network's `where` should be, step by step."""
+  return unpad_trajectories(batch.observations["where"], batch.masks)
+
+
+def _degrees_off(told: torch.Tensor, true: torch.Tensor) -> torch.Tensor:
+  """Between angles of which cosine and sine of the double are given, (..., 2) each."""
+  across = told[..., 0] * true[..., 1] - told[..., 1] * true[..., 0]
+  return torch.atan2(across, (told * true).sum(-1)).abs().rad2deg() / 2
 
 
 class _WhereLoss:
@@ -156,11 +170,12 @@ class _WhereLoss:
     self,
     coef: float,
     points: dict[str, int],
+    turns: dict[str, int],
     in_view: dict[str, int],
     measured: int,
   ) -> None:
     self.mirror_loss_coeff = coef
-    self.points, self.in_view = points, in_view
+    self.points, self.turns, self.in_view = points, turns, in_view
     self.measured = measured
     """How many minibatches of an update count for the errors: those of the first pass.
     The later passes see robots again that were just learned by heart."""
@@ -174,22 +189,34 @@ class _WhereLoss:
     self, actor: ImageModel, batch: RolloutStorage.Batch, size: int
   ) -> torch.Tensor:
     if self.batches < self.measured:
-      self._measure(100 * _wrong(actor, batch).detach(), batch)
+      self._measure(actor.where.detach(), batch)
     self.batches += 1
     return _where_loss(actor, batch)
 
-  def _measure(self, wrong: torch.Tensor, batch: RolloutStorage.Batch) -> None:
+  def _measure(self, told: torch.Tensor, batch: RolloutStorage.Batch) -> None:
+    true = _truth(batch)
     for name, first in self.points.items():
-      distance = wrong[..., first : first + 3].norm(dim=-1)
-      self.errors[f"{name}_cm"].append(distance.median())
-      if name in self.in_view:
-        in_view = unpad_trajectories(batch.observations["in_view"], batch.masks)
-        # NaN if there is none, which `nanmean` leaves out.
-        seen = distance[in_view[..., self.in_view[name]]].nanmedian()
-        self.errors[f"{name}_in_view_cm"].append(seen)
+      which = slice(first, first + 3)
+      distance = 100 * (told[..., which] - true[..., which]).norm(dim=-1)
+      self._note(name, "cm", distance, batch)
+    for name, first in self.turns.items():
+      which = slice(first, first + 2)
+      self._note(
+        name, "turn_deg", _degrees_off(told[..., which], true[..., which]), batch
+      )
 
-  def errors_in_cm(self) -> dict[str, float]:
-    """Median distances in what the last update had not yet learned from."""
+  def _note(
+    self, name: str, unit: str, error: torch.Tensor, batch: RolloutStorage.Batch
+  ) -> None:
+    self.errors[f"{name}_{unit}"].append(error.median())
+    if name in self.in_view:
+      in_view = unpad_trajectories(batch.observations["in_view"], batch.masks)
+      # NaN if there is none, which `nanmean` leaves out.
+      seen = error[in_view[..., self.in_view[name]]].nanmedian()
+      self.errors[f"{name}_in_view_{unit}"].append(seen)
+
+  def take_errors(self) -> dict[str, float]:
+    """Median errors in what the last update had not yet learned from."""
     errors = {n: torch.stack(e).nanmean().item() for n, e in self.errors.items()}
     self.errors.clear()
     self.batches = 0
@@ -227,12 +254,14 @@ class ImagePpoCfg(RslRlPpoAlgorithmCfg):
   where_loss_coef: float = 1.0
   where_points: dict[str, int] = field(default_factory=dict)
   """Points in `where` to log, by name, and the column where the x, y, z of each begin."""
+  where_turns: dict[str, int] = field(default_factory=dict)
+  """Angles in `where` to log, by name, and the column where each begins. See `ImagePPO`."""
   seeing_passes: int = 0
   """Passes for the `where` output alone, after PPO's. See `ImagePPO`."""
   seeing_rate: float = 1e-3
   keep_commands_coef: float = 1.0
   where_in_view: dict[str, int] = field(default_factory=dict)
-  """For names in `where_points`, the column of the group `in_view`. See `ImagePPO`."""
+  """For some of these names, the column of the group `in_view`. See `ImagePPO`."""
   class_name: str = f"{ImagePPO.__module__}:{ImagePPO.__name__}"
 
 
