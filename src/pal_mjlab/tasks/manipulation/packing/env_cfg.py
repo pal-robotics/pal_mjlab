@@ -15,6 +15,7 @@ from mjlab.envs.mdp import (
   last_action,
   nan_detection,
   projected_gravity,
+  reset_joints_by_offset,
   time_out,
 )
 from mjlab.managers.event_manager import EventTermCfg
@@ -72,6 +73,8 @@ _MOVED = ("pelvis_[12]_joint", "arm_.*", r"leg_(left|right)_(1|2|3|length|4|5)_j
 _JOINT_SPEED = 1.0
 """rad/s. The hands need about a second to the box. At 2 rad/s the same noise moves them
 twice as far, and there are 5 to 15 mm to each side of the box in the open fingers."""
+_POSTURE = 0.1
+"""Radians. How far the waist and each joint of the arms may be from their usual start."""
 
 
 class Starts(StartSampler):
@@ -183,12 +186,21 @@ def packing_env_cfg(
   own, state = own_terms(), state_terms()
   sampler = {"sampler": "starts"}
   events = packing_events(PackingRanges())
+  arms = SceneEntityCfg("robot", joint_names=("pelvis_2_joint", "arm_.*"))
+  events["posture"] = EventTermCfg(
+    func=reset_joints_by_offset,
+    mode="reset",
+    params={
+      "position_range": (-_POSTURE, _POSTURE),
+      "velocity_range": (0.0, 0.0),
+      "asset_cfg": arms,
+    },
+  )
   events["starts"] = EventTermCfg(
     func=Starts, mode="reset", params={"library": "" if play else starts or ""}
   )
   events["moments"] = EventTermCfg(func=keep_moments, mode="step", params=sampler)
   events["journal"] = EventTermCfg(func=Journal, mode="step", params=sampler)
-  arms = SceneEntityCfg("robot", joint_names=("pelvis_2_joint", "arm_.*"))
   return ManagerBasedRlEnvCfg(
     scene=packing_scene_cfg(num_envs),
     observations={

@@ -24,8 +24,13 @@ from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import TASK
 from pal_mjlab.tasks.manipulation.packing import observations as seen
 from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_env_cfg
-from pal_mjlab.tasks.manipulation.packing.progress import STAGES, stages
-from pal_mjlab.tasks.manipulation.packing.scene import build, crate_height, crate_pose
+from pal_mjlab.tasks.manipulation.packing.progress import STAGES, stages, touched
+from pal_mjlab.tasks.manipulation.packing.scene import (
+  arm_force,
+  build,
+  crate_height,
+  crate_pose,
+)
 from tensordict import TensorDict
 from test_eurobox import unpainted
 
@@ -101,6 +106,30 @@ def test_two_hundred_random_steps(env) -> None:
     observations, reward, *_ = env.step(action)
     assert all(value.isfinite().all() for value in observations.values())
     assert reward.isfinite().all() and reward.abs().max() < 1
+
+
+def test_every_real_start_has_another_posture(env) -> None:
+  robot, starts = env.scene["robot"], []
+  arms = robot.find_joints(("pelvis_2_joint", "arm_.*"))[0]
+  others = [n for n in range(robot.num_joints) if n not in arms]
+  for seed in range(20):
+    env.reset(seed=seed)
+    starts.append(robot.data.joint_pos - robot.data.default_joint_pos)
+    target = env.action_manager.get_term("upper_body").target[:, :-1]
+    assert torch.allclose(target, robot.data.joint_pos[:, _upper(env)])
+    env.step(torch.zeros((env.num_envs, 18), device=env.device))
+    assert arm_force(env).max() == 0, "an arm touches the table or the crate"
+    assert not touched(env).any()
+  off = torch.cat(starts)
+  # The elbows start 0.065 before the end of their range.
+  assert 0.06 < off[:, arms].amax(0).min() and off[:, arms].max() < 0.1 + 1e-5
+  assert -0.09 > off[:, arms].amin(0).max() and off[:, arms].min() > -0.1 - 1e-5
+  assert off[:, others].abs().max() < 1e-6
+
+
+def _upper(env) -> list[int]:
+  names = env.action_manager.get_term("upper_body").joint_names
+  return env.scene["robot"].find_joints(names, preserve_order=True)[0]
 
 
 def test_only_what_the_robot_feels_is_noisy(env) -> None:
