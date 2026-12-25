@@ -58,7 +58,7 @@ class EvaluateCfg:
   robots: int = 500
   film: Path | None = None
   """An mp4 of 8 successes and 8 failures. By default it is put beside the checkpoint."""
-  controller: str = "wbc_v2009"
+  controller: str = "wbc_v2013"
   """Its name, or its folder."""
   noise: bool = True
   """The sensor noise of the training."""

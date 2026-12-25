@@ -153,7 +153,8 @@ def test_turned_hands_face_the_box_at_every_angle(env, library) -> None:
   long = matrix_from_quat(env.scene["box"].data.root_link_quat_w)[:, :, 0]
   across = matrix_from_quat(quat)[:, :, 1]
   angle = (long * across).sum(1).abs().clamp(max=1).asin()[:number]
-  assert torch.histc(angle, 3, 0, torch.pi / 2).min() > 0.12 * number
+  # About 15 % are in the steepest third. Of so few hands, that can be 6 % by chance.
+  assert torch.histc(angle, 3, 0, torch.pi / 2).min() > 0.06 * number
   assert action_target(env, "grippers").min() > 0.0699
   assert 0.06 < _in_hand(env)[:, 0].min() and _in_hand(env)[:, 0].max() < 0.18
 

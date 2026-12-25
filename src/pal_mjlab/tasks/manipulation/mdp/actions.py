@@ -90,7 +90,7 @@ class UpperBodyActionCfg(ActionTermCfg):
   """
 
   entity_name: str = "robot"
-  controller: str = "wbc_v2009"
+  controller: str = "wbc_v2013"
   """An upper-body head of supermimic: its name in pal_kangaroo_policies, or its folder."""
   held_joints: tuple[str, ...] = ("pelvis_1_joint",)
   """Joints that stay as they are at a reset. The waist's roll is zero in all of the
