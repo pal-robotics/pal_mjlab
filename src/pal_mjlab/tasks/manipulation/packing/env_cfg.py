@@ -223,8 +223,8 @@ def packing_env_cfg(
       ),
       # 0.01 at every step of 0.02 s.
       "hard_contact": RewardTermCfg(func=hard_contact, weight=-0.5),
-      # An arm that leans on the crate with 100 N uses up what a packed box earns.
-      "crate_push": RewardTermCfg(func=crate_push, weight=-4.0),
+      # A knock of 100 N lasts one step. It costs as much as dropping the box by 5 cm.
+      "crate_push": RewardTermCfg(func=crate_push, weight=-20.0),
       # For every metre that the box is pushed, falls or flies.
       "loose_box": RewardTermCfg(func=loose_speed, weight=-8.0),
     },
