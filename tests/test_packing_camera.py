@@ -214,9 +214,12 @@ def test_the_log_knows_which_boxes_are_in_the_picture(env) -> None:
     env.reset(seed=seed)
     drawn, named = _box_in_picture(env)
     in_view = env.obs_buf["in_view"][:, 0]
-    assert in_view[drawn.isfinite().all(1)].all()
-    # The camera itself is mounted a little differently on every robot.
-    far = ((named < -10) | (named > named.new_tensor([222, 130]))).any(1)
+    # The log knows only the usual camera. Each robot's is up to 3.5 degrees and 2 cm off,
+    # which moves what is near the edge of the picture by up to 25 pixels.
+    edge = named.new_tensor([212, 120])
+    well_inside = ((named > 25) & (named < edge - 25)).all(1)
+    assert in_view[drawn.isfinite().all(1) & well_inside].all()
+    far = ((named < -25) | (named > edge + 25)).any(1)
     assert not in_view[far].any()
     known += int(far.sum())
   assert known > 5

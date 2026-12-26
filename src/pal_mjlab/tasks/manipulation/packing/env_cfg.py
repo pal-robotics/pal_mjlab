@@ -38,6 +38,11 @@ from pal_mjlab.tasks.manipulation.packing.camera import (
   image_is_new,
   look_events,
 )
+from pal_mjlab.tasks.manipulation.packing.hardening import (
+  HARDER_LOOK,
+  Hardening,
+  hardening_events,
+)
 from pal_mjlab.tasks.manipulation.packing.progress import (
   IN_VIEW_WEIGHT,
   STAGES,
@@ -268,6 +273,9 @@ def packing_camera_env_cfg(
   camera = PackingCameraCfg(rooms=rooms, textures=textures, for_testing=play)
   cfg.scene.sensors = (camera, *cfg.scene.sensors)  # `sensors.0` on the command line
   cfg.events |= look_events()
+  if not play:
+    cfg.events |= hardening_events(Hardening())
+    cfg.events["look"].params["ranges"] = HARDER_LOOK
   del cfg.observations["state"]
   patches = ObservationTermCfg(func=Patches, params={"backbone": backbone})
   cfg.observations["patches"] = ObservationGroupCfg({"patches": patches})
