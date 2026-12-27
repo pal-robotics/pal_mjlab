@@ -14,6 +14,8 @@ BACKGROUNDS = {
 FOR_TRAINING = "rooms:3,showroom:1"
 """What a policy sees while it learns: the scans in three of four episodes. The showroom has
 more places than they have together, but it is one hall."""
+FOR_JUDGING = "rooms"
+"""What it is judged in, so that results can be compared with all earlier ones."""
 
 DATA = "PAL_PHOTOREAL_DATA"
 """The environment variable that names the folder with `scans` and `backbones`."""

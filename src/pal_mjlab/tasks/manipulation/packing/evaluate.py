@@ -65,7 +65,10 @@ class EvaluateCfg:
   """The sensor noise of the training."""
   task: str = TASK
   rooms: Path | None = None
-  """A list of rooms, for a task with a camera. By default those of the training."""
+  """A list of rooms, for a task with a camera, instead of the backgrounds."""
+  backgrounds: str = ""
+  """Such as `showroom`, or `rooms:3,showroom:1`. By default the scanned rooms alone, so that
+  results can be compared."""
   seed: int = 0
   device: str = "cuda:0"
 
@@ -324,11 +327,12 @@ def judged_env_cfg(cfg: EvaluateCfg) -> ManagerBasedRlEnvCfg:
   env_cfg.scene.num_envs = min(cfg.robots, cfg.episodes)
   env_cfg.observations["own"].enable_corruption = cfg.noise
   env_cfg.actions["upper_body"].controller = cfg.controller
-  if cfg.rooms is not None:
+  if cfg.rooms is not None or cfg.backgrounds:
     cameras = [s for s in env_cfg.scene.sensors if isinstance(s, PackingCameraCfg)]
     if not cameras:
       raise ValueError(f"{cfg.task} has no camera to show rooms to")
-    cameras[0].rooms = str(cfg.rooms)
+    cameras[0].rooms = str(cfg.rooms or "")
+    cameras[0].backgrounds = cfg.backgrounds or cameras[0].backgrounds
   return env_cfg
 
 

@@ -2,7 +2,7 @@
 
 import json
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import mjlab
@@ -26,7 +26,9 @@ from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import CAMERA_TASK, task_name
 from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_camera_env_cfg
 from pal_mjlab.tasks.manipulation.packing.evaluate import (
+  EvaluateCfg,
   Film,
+  judged_env_cfg,
   run_episodes,
 )
 from pal_mjlab.tasks.manipulation.packing.starts import KINDS, StartStates
@@ -453,6 +455,15 @@ def test_every_combination_can_be_asked_for() -> None:
   assert cfg.events["scenarios"].params["shares"] == {"table": 2, "picking_station": 1}
   shares = background_shares(cfg.scene.sensors[0].backgrounds)
   assert shares == {"rooms": 3, "showroom": 1}
+
+
+def test_a_policy_is_judged_in_the_scanned_rooms_unless_asked() -> None:
+  """As it always was, so that results can be compared."""
+  usual = EvaluateCfg(Path("model.pt"), task=CAMERA_TASK)
+  camera = judged_env_cfg(usual).scene.sensors[0]
+  assert (camera.backgrounds, camera.rooms) == ("rooms", "")
+  asked = replace(usual, backgrounds="showroom")
+  assert judged_env_cfg(asked).scene.sensors[0].backgrounds == "showroom"
 
 
 def test_it_learns_to_see_in_passes_of_its_own() -> None:

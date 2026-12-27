@@ -70,8 +70,9 @@ A training that was stopped goes on with the same command and ``--agent.resume T
 whole-body controller is not in ``good_rl_ws``, name its folder with
 ``--env.actions.upper-body.controller``.
 
-``--env.scene.sensors.0.backgrounds`` chooses the backgrounds by name, such as ``showroom``. Instead of
-the variable, each path can be given on its own: ``--env.scene.sensors.0.rooms`` (a list of rooms),
+``--env.scene.sensors.0.backgrounds`` chooses the backgrounds by name, such as ``showroom``, see
+:ref:`manipulation_layers`. A machine without the showroom needs ``rooms`` there. Instead of the
+variable, each path can be given on its own: ``--env.scene.sensors.0.rooms`` (a list of rooms),
 ``--env.scene.sensors.0.textures`` and
 ``--env.observations.patches.terms.patches.params.backbone``.
 
@@ -88,4 +89,5 @@ Judging a policy
      --task Mjlab-Packing-Camera-Pal-Kangaroo --rooms /path/to/data/scans/test_rooms.txt
 
 prints the success from the real start, by crate, box and distance, and films 8 successes and 8
-failures.
+failures. Without ``--rooms`` it judges in the scanned rooms of the training, and never in the
+showroom unless ``--backgrounds showroom`` asks for it.
