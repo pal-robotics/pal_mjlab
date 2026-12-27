@@ -3,23 +3,50 @@
 PAL Kangaroo - Packing Task
 ===========================
 
-Kangaroo stands at a table and puts one small cardboard box into a blue euro box, with either
-hand. A whole-body controller keeps its balance; the policy commands the waist, the arms, the
-height of the body and the opening of the grippers, 50 times per second. The task exists twice:
+Kangaroo puts one small cardboard box into a blue euro box, with either hand. A whole-body
+controller keeps its balance; the policy commands the waist, the arms, the height of the body
+and the opening of the grippers, 50 times per second.
 
-+---------------------------------------+-------------------------------------------------------+
-| Name                                  | What the policy gets, beside what the robot feels     |
-+=======================================+=======================================================+
-| ``Mjlab-Packing-State-Pal-Kangaroo``  | The true state of box, crate and table                |
-+---------------------------------------+-------------------------------------------------------+
-| ``Mjlab-Packing-Camera-Pal-Kangaroo`` | Images of the upper torso camera, 10 times per second |
-+---------------------------------------+-------------------------------------------------------+
+It can be done in several *scenarios*, and before any *background*: :ref:`manipulation_layers` says
+how the three go together. Each scenario has two tasks here, and so has the library, where all
+scenarios share the robots of one training:
 
-``Mjlab-Packing-Library-State-Pal-Kangaroo`` and ``Mjlab-Packing-Library-Camera-Pal-Kangaroo`` are the same
-in all scenarios of the library, which share the robots.
++------------------------------------------------------+-------------------------------------+
+| Name                                                 | Where                               |
++======================================================+=====================================+
+| ``Mjlab-Packing-State-Pal-Kangaroo``                 | At a table, with the box and one    |
+| ``Mjlab-Packing-Camera-Pal-Kangaroo``                | of four crates on it                |
++------------------------------------------------------+-------------------------------------+
+| ``Mjlab-Packing-PickingStation-State-Pal-Kangaroo``  | At Mecalux's picking station for    |
+| ``Mjlab-Packing-PickingStation-Camera-Pal-Kangaroo`` | people, from one crate into another |
++------------------------------------------------------+-------------------------------------+
+| ``Mjlab-Packing-Library-State-Pal-Kangaroo``         | In all scenarios                    |
+| ``Mjlab-Packing-Library-Camera-Pal-Kangaroo``        |                                     |
++------------------------------------------------------+-------------------------------------+
 
-Scene, rewards, starts and endings are the same. Episodes begin at a table without anything in
-the hands or, with a library of starts made by ``packing.make_grasps``, also at later stages.
+With ``State`` the policy gets the true state of box and crate, with ``Camera`` images of the
+upper torso camera, 10 times per second. Everything else is the same. Episodes begin without
+anything in the hands or, with a library of starts, also at later stages.
+
+From one scenario to the next
+-----------------------------
+
+Actions, observations, rewards, endings and network are the same everywhere, so a policy that was
+trained in one scenario can go on in any other, or in all of them. All runs of one view are in the
+same folder of logs, so that this only takes the name of the run:
+
+.. code-block:: bash
+
+   # Go on in another scenario from a checkpoint
+   train Mjlab-Packing-PickingStation-Camera-Pal-Kangaroo --env.scene.num-envs 2048 \
+     --agent.resume True --agent.load-run 2026-12-27_10-00-00 --agent.load-checkpoint model_1000.pt
+
+   # Train in all scenarios at once, twice as many robots at the table
+   train Mjlab-Packing-Library-Camera-Pal-Kangaroo --env.scene.num-envs 2048 \
+     --env.events.scenarios.params.shares.table 2
+
+   # Train in one scenario from scratch
+   train Mjlab-Packing-PickingStation-State-Pal-Kangaroo --env.scene.num-envs 4096
 
 Training from images
 --------------------
@@ -43,7 +70,8 @@ A training that was stopped goes on with the same command and ``--agent.resume T
 whole-body controller is not in ``good_rl_ws``, name its folder with
 ``--env.actions.upper-body.controller``.
 
-Instead of the variable, each path can be given on its own: ``--env.scene.sensors.0.rooms`` (a list of rooms),
+``--env.scene.sensors.0.backgrounds`` chooses the backgrounds by name, such as ``showroom``. Instead of
+the variable, each path can be given on its own: ``--env.scene.sensors.0.rooms`` (a list of rooms),
 ``--env.scene.sensors.0.textures`` and
 ``--env.observations.patches.terms.patches.params.backbone``.
 

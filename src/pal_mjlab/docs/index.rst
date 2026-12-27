@@ -39,6 +39,7 @@ Watch Kangaroo walking outdoor with a locomotion policy trained in ``pal_mjlab``
 
    rl/ppo
    rl/training_env_building
+   rl/manipulation_layers
 
 .. toctree::
    :maxdepth: 1
