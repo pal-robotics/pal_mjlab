@@ -17,8 +17,9 @@ from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.sensor import SensorCfg
 
 from pal_mjlab.photoreal.backgrounds import (
-  EVERY_BACKGROUND,
-  background_lists,
+  BACKGROUNDS,
+  FOR_TRAINING,
+  background_shares,
   find_data,
   read_rooms,
 )
@@ -111,9 +112,9 @@ class PackingCameraCfg(SensorCfg):
   """The camera of the packing task. Its folders are looked for when it is built."""
 
   name: str = CAMERA
-  backgrounds: str = EVERY_BACKGROUND
-  """Names from the library `BACKGROUNDS`, separated by commas. Robots are spread evenly over
-  all of their places."""
+  backgrounds: str = FOR_TRAINING
+  """Names from the library `BACKGROUNDS`, each with its share: in every episode a robot draws
+  a background, and then one of its places."""
   rooms: str = ""
   """A list of rooms for `read_rooms`, instead of the backgrounds."""
   textures: str = ""
@@ -134,11 +135,24 @@ class PackingCameraCfg(SensorCfg):
         f"with a delay_spread of {self.delay_spread} s, images that are taken every "
         f"{self.period} s could overtake each other"
       )
-    lists = [Path(self.rooms)] if self.rooms else background_lists(self.backgrounds)
+    if self.rooms:
+      lists = {"rooms": (Path(self.rooms), 1.0)}
+    else:
+      shares = background_shares(self.backgrounds)
+      lists = {
+        name: (find_data("", BACKGROUNDS[name]), shares[name]) for name in shares
+      }
+    groups = {
+      name: (read_rooms(path, self.for_testing), share)
+      for name, (path, share) in lists.items()
+    }
     return PackingCamera(
       PhotorealCameraCfg(
         name=self.name,
-        packs=tuple(r for one in lists for r in read_rooms(one, self.for_testing)),
+        packs=tuple(room for rooms, _ in groups.values() for room in rooms),
+        groups=tuple(
+          (name, len(rooms), share) for name, (rooms, share) in groups.items()
+        ),
         textures=str(find_data(self.textures, "scans/textures")),
         num_spots=self.num_spots,
         period=self.period,

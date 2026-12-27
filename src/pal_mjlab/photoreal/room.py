@@ -72,19 +72,42 @@ class RoomLights:
   radiance: wp.array3d[wp.float32]  # how bright the rest is, as a small map
 
 
+Group = tuple[str, int, float]
+"""Some packs that follow each other and are one background: its name, how many they are, and how
+often it comes up, relative to the others."""
+
+SPOT_MB = 33
+"""GPU memory that one spot takes."""
+
+
+def _hold(most: int, spots: Sequence[int], shares: Sequence[float]) -> list[int]:
+  """How many of its spots each group keeps, if there is only space for so many: as its share
+  says. What a group does not need is for the others."""
+  held = [0] * len(spots)
+  for _ in range(min(most, sum(spots))):
+    short = [group for group, count in enumerate(spots) if held[group] < count]
+    held[min(short, key=lambda group: (held[group] + 1) / shares[group])] += 1
+  return held
+
+
 class RoomPool:
   """The spots of several scene packs, in GPU memory."""
 
   def __init__(
-    self, packs: Sequence[Path], num_spots: int = 128, device: str = "cuda:0"
+    self,
+    packs: Sequence[Path],
+    num_spots: int = 128,
+    device: str = "cuda:0",
+    groups: Sequence[Group] = (),
   ) -> None:
     self._most, self._device = num_spots, device
-    self.load(packs)
+    self.load(packs, groups)
 
-  def load(self, packs: Sequence[Path]) -> None:
-    """Take the first spot of every pack, then the second, until there are `num_spots`.
+  def load(self, packs: Sequence[Path], groups: Sequence[Group] = ()) -> None:
+    """Take the first spot of every pack, then the second, until there are `num_spots`. If
+    that is not all, every group keeps as many as its share allows.
 
-    What was there before is gone.
+    What was there before is gone. Without groups, all packs are one.
     """
     if not packs:
       raise ValueError("no scene packs were given: bake_scene makes them from scans")
@@ -92,10 +115,30 @@ class RoomPool:
     for known in ("panoramas", "lights", "light_table"):
       self.__dict__.pop(known, None)
     loaded = [ScenePack.load(Path(folder)) for folder in packs]
-    most = max(len(pack.spot_xy) for pack in loaded)
-    chosen = [(p, i) for i in range(most) for p in loaded if i < len(p.spot_xy)]
-    chosen = chosen[: self._most]
+    groups = groups or [("rooms", len(loaded), 1.0)]
+    if sum(count for _, count, _ in groups) != len(loaded):
+      raise ValueError(f"{groups} are not groups of {len(loaded)} packs")
+    spots, rest = [], iter(loaded)
+    for _, count, _ in groups:
+      group = [next(rest) for _ in range(count)]
+      most = max(len(pack.spot_xy) for pack in group)
+      spots.append([(p, i) for i in range(most) for p in group if i < len(p.spot_xy)])
+    self.shares = torch.tensor([share for *_, share in groups], device=device)
+    """How often each group comes up, relative to the others."""
+    held = _hold(self._most, [len(one) for one in spots], self.shares.tolist())
+    chosen = [
+      spot for one, most in zip(spots, held, strict=True) for spot in one[:most]
+    ]
     self.num_spots = len(chosen)
+    self.group_of_spot = torch.arange(len(held), device=device).repeat_interleave(
+      torch.tensor(held, device=device)
+    )
+    parts = zip(groups, held, spots, strict=True)
+    self.summary = f"{len(chosen)} of {sum(map(len, spots))} places (" + ", ".join(
+      f"{name} {most} of {len(one)}" for (name, *_), most, one in parts
+    )
+    self.summary += f"), {len(chosen) * SPOT_MB / 1000:.1f} GB"
+    """What is held, in words."""
     self.clear_headings = torch.tensor(
       np.array([pack.clear_headings[i] for pack, i in chosen]), device=device
     )
@@ -132,6 +175,14 @@ class RoomPool:
     whites = {id(pack): _white(pack) for pack in loaded}
     self.panoramas = images
     self._find_lamps([whites[id(pack)] for pack, _ in chosen])
+
+  def chances(self, allowed: torch.Tensor) -> torch.Tensor:
+    """How often each spot comes up, (num_spots,), if only those `allowed` do: first a group is
+    drawn by its share, of those that have any, and then one of its spots."""
+    group = self.group_of_spot
+    count = torch.zeros_like(self.shares).index_add(0, group, allowed.to(self.shares))
+    chance = allowed * self.shares[group] / count[group].clamp(min=1)
+    return chance / chance.sum()
 
   def _find_lamps(self, whites: Sequence[float]) -> None:
     """Mark what can be made brighter than the scan could store, for every spot.

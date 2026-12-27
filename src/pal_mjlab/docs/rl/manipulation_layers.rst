@@ -40,6 +40,18 @@ How they meet
      - The showroom belongs to ``mecalux_pick_station``. Behind the station it stands where it does in
        Barcelona. Behind the table it is a room like any other.
 
+In every episode a robot draws a background by its share, and then one of its places. While a
+policy learns it is ``rooms:3,showroom:1``: scanned rooms in three of four episodes, the showroom in
+one. The showroom is a background for training. A policy is judged in ``rooms`` alone, unless one
+asks for others, so that results can be compared. Rooms in ``test_rooms.txt`` are refused in training,
+whatever list they are in.
+
+.. warning::
+
+   A place takes 33 MB of GPU memory. Up to 128 are held, 4.2 GB, and the training says at its start
+   how many of how many that is. If there are more, each background keeps as many as its share
+   allows. ``--env.scene.sensors.0.num-spots`` changes the limit.
+
 Every combination can be chosen on the command line:
 
 .. code-block:: bash
@@ -50,8 +62,8 @@ Every combination can be chosen on the command line:
    # The picking station in scanned rooms
    train Mjlab-Packing-PickingStation-Camera-Pal-Kangaroo --env.scene.sensors.0.backgrounds rooms
 
-   # All scenarios before all backgrounds
-   train Mjlab-Packing-Library-Camera-Pal-Kangaroo
+   # All scenarios before all backgrounds, both backgrounds equally often
+   train Mjlab-Packing-Library-Camera-Pal-Kangaroo --env.scene.sensors.0.backgrounds rooms,showroom
 
 ``pal_mjlab/tasks/manipulation/scenarios/README.md`` says how to add a background, a scenario or a
 task. None of them takes a change in the other two layers.

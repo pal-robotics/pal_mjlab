@@ -20,16 +20,15 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.scripts.train import TrainConfig
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
 from mjlab.utils.lab_api.math import quat_apply, yaw_quat
-from pal_mjlab.photoreal.backgrounds import (
-  BACKGROUNDS,
-  background_lists,
-  read_rooms,
-)
+from pal_mjlab.photoreal.backgrounds import background_shares, read_rooms
 from pal_mjlab.photoreal.scene_pack import make_pack
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import CAMERA_TASK, task_name
 from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_camera_env_cfg
-from pal_mjlab.tasks.manipulation.packing.evaluate import Film, run_episodes
+from pal_mjlab.tasks.manipulation.packing.evaluate import (
+  Film,
+  run_episodes,
+)
 from pal_mjlab.tasks.manipulation.packing.starts import KINDS, StartStates
 from pal_mjlab.tasks.manipulation.rl.image_ppo import ImageRunner
 from pal_mjlab.tasks.manipulation.scenarios.table import Table
@@ -446,13 +445,14 @@ def test_every_combination_can_be_asked_for() -> None:
     return tyro.cli(TrainConfig, args=args, default=default, config=mjlab.TYRO_FLAGS)
 
   behind = "scene.sensors.0.backgrounds"
-  assert parsed("").env.scene.sensors[0].backgrounds == ",".join(BACKGROUNDS)
+  assert parsed("").env.scene.sensors[0].backgrounds == "rooms:3,showroom:1"
   assert parsed("", behind, "showroom").env.scene.sensors[0].backgrounds == "showroom"
   cfg = parsed("PickingStation", behind, "rooms,showroom").env
   assert cfg.scene.sensors[0].backgrounds == "rooms,showroom"
   cfg = parsed("Library", "events.scenarios.params.shares.table", "2").env
   assert cfg.events["scenarios"].params["shares"] == {"table": 2, "picking_station": 1}
-  assert background_lists(cfg.scene.sensors[0].backgrounds)
+  shares = background_shares(cfg.scene.sensors[0].backgrounds)
+  assert shares == {"rooms": 3, "showroom": 1}
 
 
 def test_it_learns_to_see_in_passes_of_its_own() -> None:

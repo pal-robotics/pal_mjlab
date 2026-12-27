@@ -19,7 +19,7 @@ from pal_mjlab.photoreal.dice import EnvDice
 from pal_mjlab.photoreal.light import PEAK
 from pal_mjlab.photoreal.materials import add_library
 from pal_mjlab.photoreal.motion import PixelMotion
-from pal_mjlab.photoreal.room import EnvRooms, RoomPool, draw_room
+from pal_mjlab.photoreal.room import EnvRooms, Group, RoomPool, draw_room
 from pal_mjlab.photoreal.scene_pack import HEADINGS
 from pal_mjlab.photoreal.shadows import SceneShadows
 
@@ -35,6 +35,9 @@ class PhotorealCameraCfg(SensorCfg):
   mount: CameraMount = TORSO_D435I
   packs: tuple[str, ...] = ()
   """Folders of scene packs."""
+  groups: tuple[Group, ...] = ()
+  """Which of them are one background, and how often each background comes up. Without any,
+  all places are equally likely."""
   num_spots: int = 128
   """Most places to hold in GPU memory, 33 MB each."""
   textures: str = ""
@@ -105,7 +108,8 @@ class PhotorealCamera(Sensor[PhotorealImages]):
     self.dyed[[mj_model.material(name).id for name in self._dyed]] = True
 
     num_envs = self._data.nworld
-    self.pool = RoomPool(self.cfg.packs, self.cfg.num_spots, device)
+    self.pool = RoomPool(self.cfg.packs, self.cfg.num_spots, device, self.cfg.groups)
+    print(f"[INFO] The camera's rooms: {self.pool.summary}")
     self.rooms = EnvRooms(num_envs, device)
     shape = (num_envs, mount.height, mount.width)
     self._linear = wp.zeros(shape, dtype=wp.vec3h, device=device)
@@ -344,7 +348,7 @@ def randomize_room(
   if env_ids is None:
     env_ids = torch.arange(env.num_envs, device=env.device)
   if len(env_ids) > 0:
-    every = torch.arange(camera.pool.num_spots, device=env.device)
+    every = torch.ones(camera.pool.num_spots, dtype=torch.bool, device=env.device)
     stand_anywhere(env, env_ids, camera, every)
 
 
@@ -352,11 +356,13 @@ def stand_anywhere(
   env: "ManagerBasedRlEnv",
   env_ids: torch.Tensor,
   camera: PhotorealCamera,
-  spots: torch.Tensor,
+  allowed: torch.Tensor,
 ) -> None:
-  """Stand each of these environments on one of these spots, facing a free square metre."""
+  """Stand each of these environments on one of the spots that are `allowed`, (num_spots,),
+  facing a free square metre."""
   which, where, aside = camera.dice.roll(env_ids, 3).unbind(1)
-  spot = spots[(which * len(spots)).long()]
+  edges = camera.pool.chances(allowed).cumsum(0)
+  spot = torch.searchsorted(edges / edges[-1], which, right=True)
   clear = camera.pool.clear_headings[spot].cumsum(1)
   heading = (clear > (where * clear[:, -1])[:, None]).int().argmax(1)
   turn = heading + aside - 0.5

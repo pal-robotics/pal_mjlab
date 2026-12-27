@@ -8,8 +8,9 @@ Three layers are kept apart, so that any of one goes with any of the others:
 | **Scenario** | the things that can be touched, where they start, how they vary | here: [`table`](table/README.md), [`picking_station`](picking_station/README.md) | what is behind it, and what is done in it |
 | **Task** | what is done: actions, observations, rewards, endings, network | [`packing`](../packing) | scenarios and backgrounds by name |
 
-All robots of a training have the same task. Each stays in one scenario, and gets another
-background in every episode.
+All robots of a training have the same task. Each stays in one scenario. In every episode it draws a
+background by its share, and then one of its places: `rooms:3,showroom:1` while a policy learns,
+`rooms` alone where it is judged, unless one asks for others.
 
 - **A task says what it needs of a scenario**: `NEEDS` in [`packing/scene.py`](../packing/scene.py).
   A scenario says what it `offers`. If that is enough, the task can be done there.
@@ -21,7 +22,7 @@ background in every episode.
 ## Adding one
 
 **A background**: bake its scene packs (`python -m pal_mjlab.photoreal.bake_scene`), list their
-folders in a file, and give that file a name in `BACKGROUNDS`.
+folders in a file, and give that file a name in `BACKGROUNDS` and a share in `FOR_TRAINING`.
 
 **A scenario**: a folder here with a class that is a [`Scenario`](scenario.py), a README and small
 assets, and its place in `LIBRARY` in [`__init__.py`](__init__.py). Its tasks are then named after
@@ -50,7 +51,7 @@ folder PAL_PHOTOREAL_DATA.
 |---|---|
 | The table in the showroom | `Mjlab-Packing-Camera-Pal-Kangaroo --env.scene.sensors.0.backgrounds showroom` |
 | The station in scanned rooms | `Mjlab-Packing-PickingStation-Camera-Pal-Kangaroo --env.scene.sensors.0.backgrounds rooms` |
-| The table before all backgrounds | `Mjlab-Packing-Camera-Pal-Kangaroo --env.scene.sensors.0.backgrounds rooms,showroom` |
+| Both backgrounds equally often | `Mjlab-Packing-Camera-Pal-Kangaroo --env.scene.sensors.0.backgrounds rooms,showroom` |
 | All scenarios before all backgrounds | `Mjlab-Packing-Library-Camera-Pal-Kangaroo` |
 | Twice as many robots at the table | `... --env.events.scenarios.params.shares.table 2` |
 

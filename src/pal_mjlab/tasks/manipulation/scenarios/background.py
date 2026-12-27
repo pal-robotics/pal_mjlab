@@ -20,20 +20,23 @@ def stand_in_background(
 ) -> None:
   """For `randomize_look`: gives each robot a place in one of the camera's rooms.
 
-  A room that belongs to something in the robot's scenario, as a showroom to the machine in its
-  middle, is put where it belongs. Any other is a room to stand in, wherever there is space for
-  the scenario.
+  Which background it is, is drawn by the shares. If it has rooms that belong to something in
+  the robot's scenario, as a showroom to the machine in its middle, it is one of these, and is
+  put where it belongs. Else it is any room of it with space for the scenario.
   """
   camera = env.scene[sensor_name]
-  owner = camera.pool.belongs_to
+  owner, group = camera.pool.belongs_to, camera.pool.group_of_spot
   has_space = camera.pool.clear_headings.any(1)
   for scenario, chosen in split(env, env_ids):
     marks = scenario.landmarks(places(env).layout_of(chosen))
     at_home = torch.tensor([name in marks for name in owner], device=env.device)
-    spots = (has_space | at_home).nonzero()[:, 0]
-    if len(spots) == 0:
+    is_home = (
+      torch.zeros_like(camera.pool.shares).index_add(0, group, at_home.float()) > 0
+    )
+    allowed = torch.where(is_home[group], at_home, has_space)
+    if not allowed.any():
       raise ValueError(f"none of the camera's rooms has space for {scenario.name}")
-    stand_anywhere(env, chosen, camera, spots)
+    stand_anywhere(env, chosen, camera, allowed)
     for name, mark in marks.items():
       if name in owner:
         _line_up(env, chosen, camera, name, mark)
