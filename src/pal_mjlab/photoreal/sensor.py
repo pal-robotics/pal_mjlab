@@ -362,7 +362,7 @@ def stand_anywhere(
   facing a free square metre."""
   which, where, aside = camera.dice.roll(env_ids, 3).unbind(1)
   edges = camera.pool.chances(allowed).cumsum(0)
-  spot = torch.searchsorted(edges / edges[-1], which, right=True)
+  spot = torch.searchsorted(edges / edges[-1], which.contiguous(), right=True)
   clear = camera.pool.clear_headings[spot].cumsum(1)
   heading = (clear > (where * clear[:, -1])[:, None]).int().argmax(1)
   turn = heading + aside - 0.5
