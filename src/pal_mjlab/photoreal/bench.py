@@ -144,6 +144,7 @@ def whole_memory(
   """
   # Unlike PyTorch, Warp gives back what a step needed only for a moment. Now it keeps it.
   wp.set_mempool_release_threshold(cfg.device, 1.0)
+  torch.cuda.empty_cache()  # else what is kept below may fit into leftovers
   draw()
   memory: dict[str, int | None] = {"whole_gpu_mib": own_gpu_mib()}
   if encoder is not None:
