@@ -38,6 +38,8 @@ from pal_mjlab.tasks.manipulation.packing.starts import (
   StartStates,
   start_at,
 )
+from pal_mjlab.tasks.manipulation.scenarios.places import facts
+from pal_mjlab.tasks.manipulation.scenarios.table import Table
 from test_eurobox import unpainted
 
 pytestmark = pytest.mark.skipif(
@@ -124,7 +126,7 @@ def test_at_the_box_an_open_hand_is_around_it(env, library) -> None:
   # It lies on one of its long faces.
   up = matrix_from_quat(box.data.root_link_quat_w)[:, 2].abs()
   assert up[:, 0].max() < 1e-3 and up[:, 1:].amax(1).min() > 0.9999
-  over = box.data.root_link_pos_w[:, 2] - env.extras["packing"]["table_height"]
+  over = box.data.root_link_pos_w[:, 2] - facts(env)["crate_stands_at"]
   assert torch.allclose(over, _tall(env), atol=1e-3)
   # The fingers point down, and one is as high as the other.
   hands = robot.find_bodies("gripper_(left|right)_grasping_link")[0]
@@ -164,7 +166,7 @@ def test_hands_at_the_box_stand_still(env, library, kind) -> None:
   """The fingers have 5 to 15 mm of room, so a hand that still sways spoils the start."""
   number = _start_all(env, library, kind)
   box = env.scene["box"].data.root_link_pos_w[:, 2]
-  resting = box - _tall(env) - env.extras["packing"]["table_height"] < 0.01
+  resting = box - _tall(env) - facts(env)["crate_stands_at"] < 0.01
   robot = env.scene["robot"]
   hands = robot.find_bodies("gripper_(left|right)_grasping_link")[0]
   side, everyone = _side_at_box(env), torch.arange(COUNT)
@@ -258,7 +260,7 @@ def test_a_library_can_be_renewed(maker, library) -> None:
 def test_a_quarter_of_the_held_boxes_still_rest_on_the_table(env, library) -> None:
   number = _start_all(env, library, "in_hand")
   lowest = env.scene["box"].data.root_link_pos_w[:, 2] - _tall(env)
-  over = lowest - env.extras["packing"]["table_height"]
+  over = lowest - facts(env)["crate_stands_at"]
   resting = over < 0.01
   assert 0.15 < resting[:number].float().mean() < 0.35
   assert over.min() > -0.003
@@ -310,7 +312,7 @@ def test_the_fingers_take_hold_across_their_whole_width(maker) -> None:
     point = hand.new_tensor([[-0.015, 0.0, across]]).expand(COUNT, 3)
     point = hand[:, :3] + quat_apply(hand[:, 3:], point)
     local = quat_apply_inverse(box[:, 3:], point - box[:, :3])
-    assert (local.abs() <= maker.env.extras["packing"]["box_half"] + 1e-4).all()
+    assert (local.abs() <= facts(maker.env)["box_half"] + 1e-4).all()
 
 
 def test_a_box_against_a_leg_is_noticed(maker) -> None:
@@ -330,13 +332,13 @@ def test_no_box_hangs_beside_the_table(env, library) -> None:
   _start_all(env, library, "in_hand")
   box = env.scene["box"]
   lowest = box.data.root_link_pos_w[:, 2] - _tall(env)
-  assert (lowest > env.extras["packing"]["table_height"] - 0.003).all()
+  assert (lowest > facts(env)["crate_stands_at"] - 0.003).all()
 
 
 def _tall(env) -> torch.Tensor:
   """From the box's centre to its lowest corner."""
   up = matrix_from_quat(env.scene["box"].data.root_link_quat_w)[:, 2]
-  return (up.abs() * env.extras["packing"]["box_half"]).sum(1)
+  return (up.abs() * facts(env)["box_half"]).sum(1)
 
 
 def test_over_the_crate_there_is_little_way_left(env, library) -> None:
@@ -364,7 +366,9 @@ def test_grasps_hold_after_the_reset_of_a_training(library, tmp_path) -> None:
   cfg.actions["grippers"] = GripperActionCfg()
   cfg.terminations["packed"] = TerminationTermCfg(func=packed, time_out=True)
   cfg.events["starts"] = EventTermCfg(
-    func=StartSampler, mode="reset", params={"library": str(tmp_path / "library.pt")}
+    func=StartSampler,
+    mode="reset",
+    params={"scenario": Table(), "library": str(tmp_path / "library.pt")},
   )
   with unpainted():
     env = ManagerBasedRlEnv(cfg, get_test_device())

@@ -22,6 +22,7 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   way_in,
 )
 from pal_mjlab.tasks.manipulation.packing.scene import crate_height, crate_pose
+from pal_mjlab.tasks.manipulation.scenarios.places import facts
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -73,11 +74,11 @@ def box_speed(env: ManagerBasedRlEnv) -> torch.Tensor:
 
 def box_size(env: ManagerBasedRlEnv) -> torch.Tensor:
   """(n, 3) metres."""
-  return 2 * env.extras["packing"]["box_half"]
+  return 2 * facts(env)["box_half"]
 
 
 def box_mass(env: ManagerBasedRlEnv) -> torch.Tensor:
-  return env.extras["packing"]["box_mass"][:, None]
+  return facts(env)["box_mass"][:, None]
 
 
 def _hands(env: ManagerBasedRlEnv) -> tuple[torch.Tensor, torch.Tensor]:
@@ -141,7 +142,7 @@ def crate_size(env: ManagerBasedRlEnv) -> torch.Tensor:
 def table_place(env: ManagerBasedRlEnv) -> torch.Tensor:
   """How high its top is over the robot's base."""
   base = env.scene["robot"].data.root_link_pos_w - env.scene.env_origins
-  return (env.extras["packing"]["table_height"] - base[:, 2])[:, None]
+  return (facts(env)["crate_stands_at"] - base[:, 2])[:, None]
 
 
 def way_left(env: ManagerBasedRlEnv) -> torch.Tensor:

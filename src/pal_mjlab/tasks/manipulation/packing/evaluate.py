@@ -9,6 +9,7 @@ import copy
 import math
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields
+from itertools import pairwise
 from pathlib import Path
 
 import mujoco
@@ -28,7 +29,7 @@ from pal_mjlab.tasks.manipulation.packing.camera import (
   PackingCameraCfg,
 )
 from pal_mjlab.tasks.manipulation.packing.progress import STAGES, stages
-from pal_mjlab.tasks.manipulation.packing.scene import CRATE_HEIGHTS
+from pal_mjlab.tasks.manipulation.scenarios.places import facts, places
 
 ENDINGS = (
   "never touched",
@@ -77,7 +78,7 @@ class Episodes:
   ending: torch.Tensor
   """A number of `ENDINGS`."""
   crate: torch.Tensor
-  """A number of `CRATE_HEIGHTS`."""
+  """How high the crate is, metres."""
   box_long: torch.Tensor
   """Its longest side, metres."""
   distance: torch.Tensor
@@ -110,8 +111,9 @@ def run_episodes(
 
 @torch.no_grad()
 def _run_batch(env: ManagerBasedRlEnv, policy: Policy, film: Film | None) -> Episodes:
-  layout = env.extras["packing"]
-  crate, box_long = layout["crate"].cpu(), 2 * layout["box_half"][:, 0].cpu()
+  told = facts(env)
+  crate = places(env).crate_heights[told["crate"]].cpu()
+  box_long = 2 * told["box_half"][:, 0].cpu()
   place = (env.scene["box"].data.root_link_pos_w - env.scene.env_origins)[:, :2].cpu()
   # A policy may remember what it saw. mjlab's own policies all have a `reset`.
   forget = getattr(policy, "reset", lambda dones=None: None)
@@ -172,9 +174,11 @@ def table_of(episodes: Episodes) -> dict[str, list[tuple[str, int, int]]]:
       for i, name in enumerate(names)
     ]
 
-  heights = tuple(f"{1000 * height:.0f} mm" for height in CRATE_HEIGHTS)
+  heights = episodes.crate.unique().tolist()
+  between = tuple((low + high) / 2 for low, high in pairwise(heights))
+  names = tuple(f"{1000 * height:.0f} mm" for height in heights)
   return {
-    "crate": split(episodes.crate.float(), (0.5, 1.5, 2.5), heights),
+    "crate": split(episodes.crate, between, names),
     "box": split(
       episodes.box_long, (0.103, 0.127), ("8-10 cm", "10-13 cm", "13-15 cm")
     ),

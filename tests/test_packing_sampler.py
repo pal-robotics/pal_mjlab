@@ -18,6 +18,7 @@ from pal_mjlab.tasks.manipulation.packing.starts import (
   keep_moments,
   shares_of_kinds,
 )
+from pal_mjlab.tasks.manipulation.scenarios.table import Table
 from test_eurobox import unpainted
 
 ALL = torch.ones(len(KINDS), dtype=torch.bool)
@@ -137,7 +138,9 @@ def env(tmp_path_factory):
     StartStates.capture(env, everyone, 1 + everyone % (FIRST_OWN - 1)).save(file)
     env.close()
     cfg.events["starts"] = EventTermCfg(
-      func=StartSampler, mode="reset", params={"library": str(file), "own": OWN}
+      func=StartSampler,
+      mode="reset",
+      params={"scenario": Table(), "library": str(file), "own": OWN},
     )
     cfg.events["moments"] = EventTermCfg(
       func=keep_moments, mode="step", params={"sampler": "starts"}

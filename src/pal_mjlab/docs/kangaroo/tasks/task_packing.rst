@@ -15,6 +15,9 @@ height of the body and the opening of the grippers, 50 times per second. The tas
 | ``Mjlab-Packing-Camera-Pal-Kangaroo`` | Images of the upper torso camera, 10 times per second |
 +---------------------------------------+-------------------------------------------------------+
 
+``Mjlab-Packing-Library-State-Pal-Kangaroo`` and ``Mjlab-Packing-Library-Camera-Pal-Kangaroo`` are the same
+in all scenarios of the library, which share the robots.
+
 Scene, rewards, starts and endings are the same. Episodes begin at a table without anything in
 the hands or, with a library of starts made by ``packing.make_grasps``, also at later stages.
 

@@ -16,6 +16,7 @@ from pal_mjlab.tasks.manipulation.packing.hardening import (
   Hardening,
   hardening_events,
 )
+from pal_mjlab.tasks.manipulation.scenarios.table import Table
 from test_eurobox import unpainted
 
 ROBOTS = 32
@@ -28,7 +29,7 @@ def env():
     pytest.skip("needs pal_kangaroo_policies")
   cfg = load_env_cfg(TASK)
   cfg.scene.num_envs = ROBOTS
-  cfg.events |= hardening_events(RANGES)
+  cfg.events |= hardening_events(RANGES, [Table()])
   with unpainted():
     env = ManagerBasedRlEnv(cfg, get_test_device())
   yield env
@@ -91,7 +92,7 @@ def test_robots_are_pushed_now_and_then(env) -> None:
 
 
 def test_only_the_training_from_images_is_hardened() -> None:
-  names = set(hardening_events(RANGES))
+  names = set(hardening_events(RANGES, [Table()]))
   assert names <= set(load_env_cfg(CAMERA_TASK).events)
   assert not names & set(load_env_cfg(CAMERA_TASK, play=True).events)
   assert not names & set(load_env_cfg(TASK).events)

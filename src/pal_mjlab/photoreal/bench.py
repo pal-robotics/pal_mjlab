@@ -35,6 +35,7 @@ from pal_mjlab.photoreal.motion import PixelMotion
 from pal_mjlab.photoreal.room import EnvRooms, RoomPool, all_of, draw_room
 from pal_mjlab.photoreal.shadows import SceneShadows
 from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_camera_env_cfg
+from pal_mjlab.tasks.manipulation.scenarios import LIBRARY
 
 _POSES = 16
 
@@ -59,8 +60,10 @@ class BenchCfg:
   """Time the packing task as it is trained, without the learning."""
   rooms: str = ""
   """The list of rooms for `physics`, as `packing_camera_env_cfg` takes it."""
+  scenarios: tuple[str, ...] = ("table",)
+  """Where the box is packed for `physics`: names of scenarios, which share the robots."""
   starts: str = ""
-  """The library of starts for `physics`. Without it every episode lasts 10 s, and there are
+  """The library of starts for `physics`, in the first scenario. Without it every episode lasts 10 s, and there are
   fewer resets than in training."""
   controller: str = "wbc_v2009"
   """What balances them: its name, or its folder where there is no good_rl_ws."""
@@ -286,8 +289,9 @@ def time_packing(cfg: BenchCfg) -> dict:
   while of training.
   """
   env_cfg = packing_camera_env_cfg(
+    [one for one in LIBRARY if one.name in cfg.scenarios],
     cfg.num_envs,
-    cfg.starts,
+    dict.fromkeys(cfg.scenarios[:1], cfg.starts),
     rooms=cfg.rooms,
     textures=cfg.textures,
     backbone=cfg.encoder,

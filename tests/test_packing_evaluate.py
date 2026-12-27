@@ -44,7 +44,7 @@ def test_it_is_judged_from_real_starts_only(env, monkeypatch) -> None:
   assert (sampler.kind == KINDS.index("real")).all()
   assert not episodes.success.any()
   assert {ENDINGS[number] for number in episodes.ending.tolist()} == {"never touched"}
-  assert (episodes.crate.bincount(minlength=4) > 0).sum() >= 2
+  assert len(episodes.crate.unique()) >= 2
 
 
 def test_it_is_judged_with_the_noise_of_the_training() -> None:
@@ -70,7 +70,7 @@ def test_the_table_counts_every_episode_once_in_each_part() -> None:
   episodes = Episodes(
     success=torch.rand(number, generator=generator) < 0.5,
     ending=torch.zeros(number, dtype=torch.long),
-    crate=torch.randint(4, (number,), generator=generator),
+    crate=0.12 + 0.05 * torch.randint(4, (number,), generator=generator),
     box_long=0.08 + 0.07 * torch.rand(number, generator=generator),
     distance=0.4 + 0.5 * torch.rand(number, generator=generator),
     aside=torch.rand(number, generator=generator) - 0.5,

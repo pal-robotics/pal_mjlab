@@ -12,11 +12,11 @@ from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse, yaw_q
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I, in_picture
 from pal_mjlab.tasks.manipulation.eurobox.shape import FLOOR, INNER_LENGTH, INNER_WIDTH
 from pal_mjlab.tasks.manipulation.packing.scene import (
-  CRATE_ENTITIES,
   arm_force,
   crate_height,
   crate_pose,
 )
+from pal_mjlab.tasks.manipulation.scenarios.places import facts, places
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -63,14 +63,14 @@ def _half_height(env: ManagerBasedRlEnv, up: torch.Tensor) -> torch.Tensor:
   """Metres from the box's centre to its highest and lowest point along `up`, (n, 3)."""
   axes = matrix_from_quat(env.scene["box"].data.root_link_quat_w).mT
   share = (axes @ up[..., None])[..., 0].abs()
-  return (share * env.extras["packing"]["box_half"]).sum(1)
+  return (share * facts(env)["box_half"]).sum(1)
 
 
 def lifted(env: ManagerBasedRlEnv) -> torch.Tensor:
   """All of the box is more than 5 cm over the table's top."""
   place = env.scene["box"].data.root_link_pos_w - env.scene.env_origins
   lowest = place[:, 2] - _half_height(env, place.new_tensor([[0, 0, 1.0]]))
-  return lowest > env.extras["packing"]["table_height"] + 0.05
+  return lowest > facts(env)["crate_stands_at"] + 0.05
 
 
 def over_crate(env: ManagerBasedRlEnv) -> torch.Tensor:
@@ -180,13 +180,13 @@ def in_view(env: ManagerBasedRlEnv) -> torch.Tensor:
 
 
 def hard_contact(env: ManagerBasedRlEnv, limit: float = 100.0) -> torch.Tensor:
-  """How many arms press on the table or the crate with more than this, in newtons."""
+  """How many arms press on furniture or a crate with more than this, in newtons."""
   return (arm_force(env) > limit).sum(1).float()
 
 
 def crate_push(env: ManagerBasedRlEnv, full: float = 100.0) -> torch.Tensor:
-  """0 to 2: how hard each arm presses on the crate, as a share of `full`, in newtons."""
-  return (arm_force(env, CRATE_ENTITIES) / full).clamp(max=1).sum(1)
+  """0 to 2: how hard each arm presses on a crate, as a share of `full`, in newtons."""
+  return (arm_force(env, places(env).crates) / full).clamp(max=1).sum(1)
 
 
 def loose_speed(env: ManagerBasedRlEnv) -> torch.Tensor:
@@ -218,13 +218,13 @@ def fallen(env: ManagerBasedRlEnv) -> torch.Tensor:
 def box_lost(env: ManagerBasedRlEnv) -> torch.Tensor:
   """More than 10 cm under the table's top."""
   height = (env.scene["box"].data.root_link_pos_w - env.scene.env_origins)[:, 2]
-  return height < env.extras["packing"]["table_height"] - 0.1
+  return height < facts(env)["crate_stands_at"] - 0.1
 
 
 def crate_lost(env: ManagerBasedRlEnv) -> torch.Tensor:
   """Tipped by more than 60 degrees, or more than 10 cm under the table's top."""
   height = (crate_pose(env)[:, :3] - env.scene.env_origins)[:, 2]
-  too_low = height < env.extras["packing"]["table_height"] - 0.1
+  too_low = height < facts(env)["crate_stands_at"] - 0.1
   return (_uprightness(env) < _LIES) | too_low
 
 

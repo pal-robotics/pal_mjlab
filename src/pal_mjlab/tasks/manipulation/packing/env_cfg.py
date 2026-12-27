@@ -1,7 +1,9 @@
-"""The packing task: one small box from the table into the crate, with either hand."""
+"""The packing task: one small box into a crate, with either hand, in any `Scenario` that offers
+what it needs, before any background."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import torch
@@ -59,8 +61,6 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   stages,
 )
 from pal_mjlab.tasks.manipulation.packing.scene import (
-  PackingRanges,
-  packing_events,
   packing_scene_cfg,
   packing_sim_cfg,
 )
@@ -70,6 +70,9 @@ from pal_mjlab.tasks.manipulation.packing.starts import (
   StartSampler,
   keep_moments,
 )
+from pal_mjlab.tasks.manipulation.scenarios.places import log_name, places
+from pal_mjlab.tasks.manipulation.scenarios.scenario import Scenario
+from pal_mjlab.tasks.manipulation.scenarios.scene import scene_events, term_name
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -91,20 +94,32 @@ class Starts(StartSampler):
     if self._stored:
       super().__init__(cfg, env)
       return
-    print("[INFO] No library of starts: every episode begins at the real start.")
+    self.scenario = cfg.params["scenario"]
+    print(
+      f"[INFO] No library of starts for {self.scenario.name}: every episode there begins "
+      "at the real start."
+    )
     self.success = RecentSuccess(500, env.device)
     self.kind = torch.full((env.num_envs,), -1, device=env.device)
 
-  def __call__(self, env: ManagerBasedRlEnv, env_ids: torch.Tensor, **params) -> None:
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    scenario: Scenario,
+    **params,
+  ) -> None:
     if self._stored:
-      super().__call__(env, env_ids, **params)
+      super().__call__(env, env_ids, scenario, **params)
       return
+    env_ids = places(env).in_scenario(scenario, env_ids)
     ended = env_ids[env.termination_manager.dones[env_ids]]
     success = env.termination_manager.get_term("packed")
     self.success.add(self.kind[ended], success[ended])
     self.kind[env_ids] = 0
-    env.extras["log"]["Starts/success_real"] = self.success.mean()[0]
-    env.extras["log"]["Starts/share_real"] = 1.0
+    start = log_name(env, scenario)
+    env.extras["log"][f"Starts/{start}success_real"] = self.success.mean()[0]
+    env.extras["log"][f"Starts/{start}share_real"] = 1.0
 
   def keep(self, env: ManagerBasedRlEnv) -> None:
     if self._stored:
@@ -113,31 +128,45 @@ class Starts(StartSampler):
 
 
 class Journal:
-  """Step event: logs in how many of the last 500 episodes of each kind of start the box
-  got as far as each of `STAGES`."""
+  """Step event: logs in how many of the last 500 episodes of each scenario and kind of start
+  the box got as far as each of `STAGES`.
+
+  Parameters: `samplers`, the names of the events that are a `Starts`.
+  """
 
   def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv) -> None:
-    del cfg
     self.reached = torch.zeros(
       (env.num_envs, len(STAGES)), dtype=torch.bool, device=env.device
     )
-    self._shares = {name: RecentSuccess(500, "cpu") for name in STAGES}
-    self._known: set[int] = set()
+    samplers = cfg.params["samplers"]
+    self._shares = {
+      sampler: {name: RecentSuccess(500, "cpu") for name in STAGES}
+      for sampler in samplers
+    }
+    self._known: dict[str, set[int]] = {sampler: set() for sampler in samplers}
 
-  def __call__(self, env: ManagerBasedRlEnv, env_ids: None, sampler: str) -> None:
+  def __call__(
+    self, env: ManagerBasedRlEnv, env_ids: None, samplers: tuple[str, ...]
+  ) -> None:
     del env_ids
     self.reached |= stages(env)
-    kind = env.event_manager.get_term_cfg(sampler).func.kind
+    for name in samplers:
+      self._note(env, name)
+
+  def _note(self, env: ManagerBasedRlEnv, name: str) -> None:
+    sampler: Starts = env.event_manager.get_term_cfg(name).func
+    kind, known = sampler.kind, self._known[name]
     ended = env.termination_manager.dones & (kind >= 0)
     rows = torch.cat([kind[:, None], self.reached], 1)[ended].cpu()
     if len(rows) == 0:
       return
-    self._known |= set(rows[:, 0].tolist())
-    for number, (stage, shares) in enumerate(self._shares.items(), start=1):
+    known |= set(rows[:, 0].tolist())
+    start = log_name(env, sampler.scenario)
+    for number, (stage, shares) in enumerate(self._shares[name].items(), start=1):
       shares.add(rows[:, 0], rows[:, number] > 0)
       for one, share in zip(KINDS, shares.mean().tolist(), strict=True):
-        if KINDS.index(one) in self._known:
-          env.extras["log"][f"Stages/{one}_{stage}"] = share
+        if KINDS.index(one) in known:
+          env.extras["log"][f"Stages/{start}{one}_{stage}"] = share
 
   def reset(self, env_ids: torch.Tensor | None = None) -> None:
     self.reached[slice(None) if env_ids is None else env_ids] = False
@@ -182,16 +211,20 @@ def state_terms() -> dict[str, ObservationTermCfg]:
 
 
 def packing_env_cfg(
-  num_envs: int = 1, starts: str | None = None, play: bool = False
+  scenarios: Sequence[Scenario],
+  num_envs: int = 1,
+  starts: Mapping[str, str] | None = None,
+  play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  """`starts` is a library made by `make_grasps`. Without one, and in `play`, every episode
-  begins at the real start.
+  """The task in one scenario, or in several that share the robots.
+
+  `starts` names a library of starts for scenarios, which their folders say how to make.
+  Without one, and in `play`, every episode begins at the real start.
 
   The groups `own`, `critic` and `where` are also what a policy that sees images needs.
   """
   own, state = own_terms(), state_terms()
-  sampler = {"sampler": "starts"}
-  events = packing_events(PackingRanges())
+  events = scene_events(scenarios)
   arms = SceneEntityCfg("robot", joint_names=("pelvis_2_joint", "arm_.*"))
   events["posture"] = EventTermCfg(
     func=reset_joints_by_offset,
@@ -202,13 +235,22 @@ def packing_env_cfg(
       "asset_cfg": arms,
     },
   )
-  events["starts"] = EventTermCfg(
-    func=Starts, mode="reset", params={"library": "" if play else starts or ""}
+  samplers = tuple(term_name("starts", one, scenarios) for one in scenarios)
+  libraries = {} if play else starts or {}
+  for sampler, scenario in zip(samplers, scenarios, strict=True):
+    library = {"scenario": scenario, "library": libraries.get(scenario.name, "")}
+    events[sampler] = EventTermCfg(func=Starts, mode="reset", params=library)
+  for sampler, scenario in zip(samplers, scenarios, strict=True):
+    events[term_name("moments", scenario, scenarios)] = EventTermCfg(
+      func=keep_moments, mode="step", params={"sampler": sampler}
+    )
+  events["journal"] = EventTermCfg(
+    func=Journal, mode="step", params={"samplers": samplers}
   )
-  events["moments"] = EventTermCfg(func=keep_moments, mode="step", params=sampler)
-  events["journal"] = EventTermCfg(func=Journal, mode="step", params=sampler)
+  for scenario in scenarios:
+    events |= scenario.events()
   return ManagerBasedRlEnvCfg(
-    scene=packing_scene_cfg(num_envs),
+    scene=packing_scene_cfg(num_envs, scenarios),
     observations={
       "own": ObservationGroupCfg(own, enable_corruption=not play),
       "state": ObservationGroupCfg(state),
@@ -257,8 +299,9 @@ def packing_env_cfg(
 
 
 def packing_camera_env_cfg(
+  scenarios: Sequence[Scenario],
   num_envs: int = 1,
-  starts: str | None = None,
+  starts: Mapping[str, str] | None = None,
   play: bool = False,
   backgrounds: str = EVERY_BACKGROUND,
   rooms: str = "",
@@ -267,22 +310,22 @@ def packing_camera_env_cfg(
 ) -> ManagerBasedRlEnvCfg:
   """The same task from images. What differs is only what the policy gets.
 
-  `backgrounds` are names from the library, separated by commas.
+  `backgrounds` are names from the library, separated by commas, for all scenarios alike.
 
   The three folders are described in `PackingCameraCfg` and `Patches`. Without them, they are
   looked for under the folder in the environment variable PAL_PHOTOREAL_DATA. `play` allows
   the rooms that are kept for testing.
   """
-  cfg = packing_env_cfg(num_envs, starts, play)
+  cfg = packing_env_cfg(scenarios, num_envs, starts, play)
   camera = PackingCameraCfg(
     backgrounds=backgrounds, rooms=rooms, textures=textures, for_testing=play
   )
   cfg.scene.sensors = (camera, *cfg.scene.sensors)  # `sensors.0` on the command line
-  cfg.events |= look_events()
+  cfg.events |= look_events(scenarios)
   if not play:
     harder = Hardening()
     camera.delay, camera.delay_spread = harder.image_delay, harder.image_delay_spread
-    cfg.events |= hardening_events(harder)
+    cfg.events |= hardening_events(harder, scenarios)
     cfg.events["look"].params["ranges"] = HARDER_LOOK
   del cfg.observations["state"]
   patches = ObservationTermCfg(func=Patches, params={"backbone": backbone})

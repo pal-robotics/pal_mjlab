@@ -1,8 +1,10 @@
-"""What a packing policy sees: scanned rooms through the upper torso camera, as patches."""
+"""What a packing policy sees: its scenario before a background through the upper torso camera,
+as patches."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -32,7 +34,8 @@ from pal_mjlab.tasks.manipulation.eurobox.events import (
   randomize_label,
 )
 from pal_mjlab.tasks.manipulation.packing.late import LatePictures
-from pal_mjlab.tasks.manipulation.packing.scene import CRATE_ENTITIES
+from pal_mjlab.tasks.manipulation.scenarios.background import stand_in_background
+from pal_mjlab.tasks.manipulation.scenarios.scenario import Scenario
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -176,22 +179,24 @@ def image_is_new(env: ManagerBasedRlEnv) -> torch.Tensor:
   return camera.new[:, None]
 
 
-def look_events() -> dict[str, EventTermCfg]:
+def look_events(scenarios: Sequence[Scenario]) -> dict[str, EventTermCfg]:
   """Reset events: another room, light, camera and other materials in every episode."""
   seen = {"sensor_name": CAMERA}
-  materials = {
-    "table/top": "table",
-    "table/legs": "",
-    "box/paint": "photoreal_Cardboard.*",
-    "robot/photoreal_.*": "",
-  }
-  for name in CRATE_ENTITIES:
+  materials: dict[str, str] = {}
+  for scenario in scenarios:
+    materials |= scenario.materials
+  materials |= {"robot/photoreal_.*": ""}
+  crates = tuple(name for scenario in scenarios for name in scenario.crates)
+  for name in crates:
     materials |= eurobox_materials(name)
-  label, look = (
-    {**seen, "entity_name": CRATE_ENTITIES},
-    {**seen, "materials": materials},
-  )
+  label = {**seen, "entity_name": crates}
+  look = {**seen, "materials": materials, "enter": stand_in_background}
   return {
     "label": EventTermCfg(func=randomize_label, mode="reset", params=label),
     "look": EventTermCfg(func=randomize_look, mode="reset", params=look),
+    **{
+      name: event
+      for scenario in scenarios
+      for name, event in scenario.look_events(CAMERA).items()
+    },
   }

@@ -1,4 +1,6 @@
-"""Where episodes start: at stored states, mostly at those the policy learns most from."""
+"""Where episodes start: at stored states, mostly at those the policy learns most from.
+
+A library of states belongs to one scenario."""
 
 from __future__ import annotations
 
@@ -6,7 +8,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import torch
-from mjlab.utils.lab_api.math import matrix_from_quat
 
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import GripperActuator
 from pal_mjlab.tasks.manipulation.mdp.actions import ResumableAction
@@ -17,11 +18,14 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   touched,
   way_in,
 )
-from pal_mjlab.tasks.manipulation.packing.scene import (
-  CRATE_ENTITIES,
+from pal_mjlab.tasks.manipulation.scenarios.places import log_name, places
+from pal_mjlab.tasks.manipulation.scenarios.scenario import (
   SCENE_FIELDS,
-  build,
+  Addresses,
+  Scenario,
+  Values,
 )
+from pal_mjlab.tasks.manipulation.scenarios.scene import build
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -50,9 +54,9 @@ OVER_CRATE = 0.15
 class StartStates:
   """Whole states of the scene, a row each, that any robot can go on from.
 
-  `values` holds the poses and speeds of robot, box and crate, as MuJoCo has them but from
-  the robot's origin, what `build` needs for the same table, box and crate, and what the
-  actions and the grippers remember. `kind` is a number of `KINDS`.
+  `values` holds the poses and speeds of robot, box and of what else the scenario moves, as
+  MuJoCo has them but from the robot's origin, the layout that `build` needs for the same
+  scene, and what the actions and the grippers remember. `kind` is a number of `KINDS`.
   """
 
   def __init__(self, values: dict[str, torch.Tensor]) -> None:
@@ -70,18 +74,18 @@ class StartStates:
     cls, env: ManagerBasedRlEnv, env_ids: torch.Tensor, kind: torch.Tensor | int = 0
   ) -> StartStates:
     """The states of these robots now, at the end of a control step."""
-    layout = {name: value[env_ids] for name, value in env.extras["packing"].items()}
+    layout = places(env).layout_of(env_ids)
     values = {f"layout/{name}": value for name, value in layout.items()}
     origins = env.scene.env_origins[env_ids]
-    for name, (places, speeds) in _addresses(env, layout["crate"]).items():
-      pose = env.sim.data.qpos[env_ids[:, None], places]
+    for name, (positions, speeds) in _addresses(env, env_ids, layout).items():
+      pose = env.sim.data.qpos[env_ids[:, None], positions]
       pose[:, :3] -= origins
       values[f"{name}/pose"] = pose
       values[f"{name}/speed"] = env.sim.data.qvel[env_ids[:, None], speeds]
     for name, memory in _memories(env).items():
       for part, value in memory.state(env_ids).items():
         values[f"{name}/{part}"] = value
-    values["kind"] = torch.zeros_like(layout["crate"]) + kind
+    values["kind"] = torch.zeros_like(env_ids) + kind
     return cls(values)
 
   def apply(
@@ -97,21 +101,16 @@ class StartStates:
       }
 
     layout = part("layout")
-    build(env, env_ids, layout, values["box/pose"], values["crate/pose"])
+    addresses = _addresses(env, env_ids, layout)
+    build(env, env_ids, layout, {name: values[f"{name}/pose"] for name in addresses})
     origins = env.scene.env_origins[env_ids]
-    for name, (places, speeds) in _addresses(env, layout["crate"]).items():
+    for name, (positions, speeds) in addresses.items():
       pose = values[f"{name}/pose"]
       pose[:, :3] += origins
-      env.sim.data.qpos[env_ids[:, None], places] = pose
+      env.sim.data.qpos[env_ids[:, None], positions] = pose
       env.sim.data.qvel[env_ids[:, None], speeds] = values[f"{name}/speed"]
     for name, memory in _memories(env).items():
       memory.restore(env_ids, part(name))
-
-  def over_table(self) -> torch.Tensor:
-    """(n,) metres from the table's top up to the lowest corner of the box."""
-    pose, half = self.values["box/pose"], self.values["layout/box_half"]
-    tall = (matrix_from_quat(pose[:, 3:])[:, 2].abs() * half).sum(1)
-    return pose[:, 2] - tall - self.values["layout/table_height"]
 
   def are_finite(self) -> torch.Tensor:
     """(n,) whether a state has neither NaN nor infinity in any part."""
@@ -145,15 +144,16 @@ class StartStates:
     torch.save({"kinds": KINDS, "values": values}, path)
 
   @classmethod
-  def load(cls, path: Path, device: str) -> StartStates:
+  def load(cls, path: Path, device: str, scenario: Scenario) -> StartStates:
+    """A library that was made for this scenario."""
     content = torch.load(path, map_location=device, weights_only=True)
     if "kinds" not in content:
       raise ValueError(f"{path} does not name its kinds of start: make it again")
     values, names = content["values"], content["kinds"]
     numbers = torch.tensor([KINDS.index(name) for name in names], device=device)
     values["kind"] = numbers[values["kind"]]
-    for name in ("layout/table_aside", "layout/table_turn"):  # Once there were none.
-      values.setdefault(name, torch.zeros_like(values["layout/table_edge"]))
+    layout = {k.removeprefix("layout/"): v for k, v in values.items() if "layout/" in k}
+    values |= {f"layout/{k}": v for k, v in scenario.complete(layout).items()}
     return cls(values)
 
 
@@ -173,22 +173,16 @@ def start_at(
 
 
 def _addresses(
-  env: ManagerBasedRlEnv, crate: torch.Tensor
-) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
-  """Where MuJoCo keeps the positions and speeds of what moves, given the crates in use:
-  (n, ...) each, or (1, ...) if it is the same for every robot."""
-  robot, box = env.scene["robot"].indexing, env.scene["box"].indexing
-  crates = [env.scene[name].indexing for name in CRATE_ENTITIES]
+  env: ManagerBasedRlEnv, env_ids: torch.Tensor, layout: Values
+) -> dict[str, Addresses]:
+  """Of all that moves in these scenes."""
+  robot = env.scene["robot"].indexing
   return {
     "robot": (
       torch.cat([robot.free_joint_q_adr, robot.joint_q_adr])[None],
       torch.cat([robot.free_joint_v_adr, robot.joint_v_adr])[None],
     ),
-    "box": (box.free_joint_q_adr[None], box.free_joint_v_adr[None]),
-    "crate": (
-      torch.stack([one.free_joint_q_adr for one in crates])[crate],
-      torch.stack([one.free_joint_v_adr for one in crates])[crate],
-    ),
+    **places(env).scenario_of(env_ids).movers(env, layout),
   }
 
 
@@ -250,24 +244,34 @@ class RecentSuccess:
 
 
 class StartSampler:
-  """Reset event after `arrange`: some robots start at a stored state instead.
+  """Reset event after `arrange`: some robots of a scenario start at a stored state instead.
 
-  Parameters: `library`, the file of a `StartStates`; `own`, how many of the policy's own
-  moments are kept, which takes `keep_moments` as a step event; and `success`, the
-  termination that ends the episodes that succeed.
+  Parameters: `scenario`; `library`, the file of a `StartStates` for it; `own`, how many of
+  the policy's own moments are kept, which takes `keep_moments` as a step event; and
+  `success`, the termination that ends the episodes that succeed.
   """
 
   model_fields = SCENE_FIELDS
 
   def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv) -> None:
-    library = StartStates.load(Path(cfg.params["library"]), env.device)
+    self.scenario: Scenario = cfg.params["scenario"]
+    path = Path(cfg.params["library"])
+    library = StartStates.load(path, env.device, self.scenario)
+    asked = {f"layout/{name}" for name in places(env).layouts[self.scenario.name]}
+    found = {name for name in library.values if name.startswith("layout/")}
+    if asked != found:
+      raise ValueError(
+        f"{path} is no library for the scenario {self.scenario.name}: they differ in "
+        f"{', '.join(sorted(asked ^ found))}"
+      )
     own = cfg.params.get("own", 4096)
     room = {k: v.new_zeros((own, *v.shape[1:])) for k, v in library.values.items()}
     self.states = StartStates.join([library, StartStates(room)])
     """The library, and behind it the own moments. Rows that are still free have kind 0."""
     self.success = RecentSuccess(500, env.device)
     self.kind = torch.full((env.num_envs,), -1, device=env.device)
-    """How the running episode of each robot started, a number of `KINDS`."""
+    """How the running episode of each robot started, a number of `KINDS`, and -1 for those
+    of other scenarios."""
     self._first_own, self._own, self._kept = len(library), own, 0
     self._moment = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
 
@@ -275,11 +279,13 @@ class StartSampler:
     self,
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor,
+    scenario: Scenario,
     library: str,
     own: int = 4096,
     success: str = "packed",
   ) -> None:
     del library, own
+    env_ids = places(env).in_scenario(scenario, env_ids)
     ended = env_ids[env.termination_manager.dones[env_ids]]
     self.success.add(self.kind[ended], env.termination_manager.get_term(success)[ended])
 
@@ -290,24 +296,24 @@ class StartSampler:
     self.kind[env_ids] = kind
     # Sorted by kind, the rows of each are in one piece.
     first, order = stored.cumsum(0) - stored, self.states.kind.argsort()
-    places = (
+    rows = (
       first[kind] + (torch.rand(len(kind), device=env.device) * stored[kind]).long()
     )
     elsewhere = kind > 0
-    self.states.apply(env, env_ids[elsewhere], order[places[elsewhere]])
+    self.states.apply(env, env_ids[elsewhere], order[rows[elsewhere]])
 
     last = env.max_episode_length + 1
     self._moment[env_ids] = torch.randint(1, last, (len(env_ids),), device=env.device)
-    log = env.extras["log"]
+    log, first_part = env.extras["log"], log_name(env, scenario)
     for number, name in enumerate(KINDS):
-      log[f"Starts/success_{name}"] = succeeded[number]
-      log[f"Starts/share_{name}"] = shares[number]
+      log[f"Starts/{first_part}success_{name}"] = succeeded[number]
+      log[f"Starts/{first_part}share_{name}"] = shares[number]
 
   def keep(self, env: ManagerBasedRlEnv) -> None:
     """Store the robots that are at their moment, one at random in each episode, unless
     they have failed, are done or are broken. The newest replace the oldest."""
     due = env.episode_length_buf == self._moment
-    good = due & ~fallen(env) & ~box_lost(env) & ~done(env)
+    good = due & (self.kind >= 0) & ~fallen(env) & ~box_lost(env) & ~done(env)
     env_ids = good.nonzero()[-self._own :, 0]
     held = torch.where(touched(env), KINDS.index("own_held"), KINDS.index("own_loose"))
     kind = torch.where(way_in(env) < OVER_CRATE, KINDS.index("own_over"), held)

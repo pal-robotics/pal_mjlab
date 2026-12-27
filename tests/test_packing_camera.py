@@ -20,7 +20,9 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.scripts.train import TrainConfig
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
 from mjlab.utils.lab_api.math import quat_apply, yaw_quat
-from pal_mjlab.photoreal.backgrounds import read_rooms
+from pal_mjlab.photoreal.backgrounds import (
+  read_rooms,
+)
 from pal_mjlab.photoreal.scene_pack import make_pack
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import CAMERA_TASK
@@ -28,6 +30,7 @@ from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_camera_env_cfg
 from pal_mjlab.tasks.manipulation.packing.evaluate import Film, run_episodes
 from pal_mjlab.tasks.manipulation.packing.starts import KINDS, StartStates
 from pal_mjlab.tasks.manipulation.rl.image_ppo import ImageRunner
+from pal_mjlab.tasks.manipulation.scenarios.table import Table
 from photoreal_rooms import make_room
 from PIL import Image
 from test_eurobox import unpainted
@@ -67,8 +70,9 @@ def _make_env(
   delay_spread: float = 0.0,
 ) -> ManagerBasedRlEnv:
   cfg = packing_camera_env_cfg(
+    [Table()],
     ROBOTS,
-    starts,
+    {"table": starts} if starts else None,
     rooms=str(data / "training_rooms.txt"),
     textures=str(data / "textures"),
     backbone=str(WEIGHTS),

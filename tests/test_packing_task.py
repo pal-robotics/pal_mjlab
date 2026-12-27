@@ -20,6 +20,7 @@ from mjlab.utils.lab_api.math import (
   quat_mul,
 )
 from onnx.reference import ReferenceEvaluator
+from packing_env import build_at_the_table, layout_at_the_table
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import TASK
 from pal_mjlab.tasks.manipulation.packing import observations as seen
@@ -27,10 +28,10 @@ from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_env_cfg
 from pal_mjlab.tasks.manipulation.packing.progress import STAGES, stages, touched
 from pal_mjlab.tasks.manipulation.packing.scene import (
   arm_force,
-  build,
   crate_height,
   crate_pose,
 )
+from pal_mjlab.tasks.manipulation.scenarios.table import Table
 from tensordict import TensorDict
 from test_eurobox import unpainted
 
@@ -285,7 +286,7 @@ def test_the_turn_of_a_box_however_it_is_held(env) -> None:
 
 def test_stages_of_the_way(env) -> None:
   env.reset(seed=0)
-  layout = {name: value.clone() for name, value in env.extras["packing"].items()}
+  layout = layout_at_the_table(env)
   crate = crate_pose(env).clone()
   crate[:, :3] -= env.scene.env_origins
   everyone = torch.arange(env.num_envs, device=env.device)
@@ -295,7 +296,7 @@ def test_stages_of_the_way(env) -> None:
     box = crate.clone()
     box[:, 0] += x
     box[:, 2] += height
-    build(env, everyone, layout, box, crate)
+    build_at_the_table(env, everyone, layout, box, crate)
     env.sim.forward()
     env.scene.update(0.0)
     return dict(zip(STAGES, stages(env).unbind(1), strict=True))
@@ -383,8 +384,9 @@ def test_folders_and_robots_come_from_the_command_line() -> None:
 
 
 def test_playing_begins_at_the_real_start_without_noise() -> None:
-  trained = packing_env_cfg(starts="there/starts.pt")
-  played = packing_env_cfg(starts="there/starts.pt", play=True)
+  starts = {"table": "there/starts.pt"}
+  trained = packing_env_cfg([Table()], starts=starts)
+  played = packing_env_cfg([Table()], starts=starts, play=True)
   assert trained.events["starts"].params["library"] == "there/starts.pt"
   assert trained.observations["own"].enable_corruption
   assert played.events["starts"].params["library"] == ""
@@ -394,12 +396,14 @@ def test_playing_begins_at_the_real_start_without_noise() -> None:
 def test_packing_ends_the_episode_as_a_time_out(env) -> None:
   """So that PPO counts the reward to come. Else it would learn not to finish."""
   env.reset(seed=0)
-  layout = {name: value.clone() for name, value in env.extras["packing"].items()}
+  layout = layout_at_the_table(env)
   crate = crate_pose(env).clone()
   crate[:, :3] -= env.scene.env_origins
   box = crate.clone()
   box[:, 2] += 0.021 + layout["box_half"][:, 2]
-  build(env, torch.arange(env.num_envs, device=env.device), layout, box, crate)
+  build_at_the_table(
+    env, torch.arange(env.num_envs, device=env.device), layout, box, crate
+  )
   env.sim.forward()
 
   for _ in range(55):

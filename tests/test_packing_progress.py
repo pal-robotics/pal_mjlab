@@ -6,7 +6,7 @@ import pytest
 import torch
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.utils.lab_api.math import quat_apply, quat_from_euler_xyz, quat_mul
-from packing_env import make_packing_env
+from packing_env import build_at_the_table, layout_at_the_table, make_packing_env
 from pal_mjlab.tasks.manipulation.eurobox.shape import FLOOR, INNER_LENGTH, INNER_WIDTH
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import progress
@@ -32,12 +32,13 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   way_in,
 )
 from pal_mjlab.tasks.manipulation.packing.scene import (
-  CRATE_ENTITIES,
-  CRATE_HEIGHTS,
-  PackingRanges,
-  build,
   crate_height,
   crate_pose,
+)
+from pal_mjlab.tasks.manipulation.scenarios.table import TableRanges
+from pal_mjlab.tasks.manipulation.scenarios.table.scene import (
+  CRATE_ENTITIES,
+  CRATE_HEIGHTS,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -53,7 +54,7 @@ HALF_BOX = 0.025
 @pytest.fixture(scope="module")
 def world():
   """Four robots with the four crates, one each, on the same table."""
-  ranges = PackingRanges(
+  ranges = TableRanges(
     table_height=(TABLE, TABLE),
     box_short=(2 * HALF_BOX, 2 * HALF_BOX),
     box_long=(0.1, 0.1),
@@ -66,10 +67,12 @@ def world():
 @pytest.fixture
 def env(world):
   world.reset(seed=0)
-  layout = {name: value.clone() for name, value in world.extras["packing"].items()}
+  layout = layout_at_the_table(world)
   layout["crate"] = torch.arange(NUM_ENVS, device=world.device)
   box = _pose(world, (0.3, 0.5, TABLE + HALF_BOX))
-  build(world, layout["crate"], layout, box, _pose(world, (0.6, 0.0, TABLE)))
+  build_at_the_table(
+    world, layout["crate"], layout, box, _pose(world, (0.6, 0.0, TABLE))
+  )
   _look(world)
   return world
 

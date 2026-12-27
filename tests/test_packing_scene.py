@@ -21,22 +21,30 @@ from mjlab.utils.lab_api.math import (
   yaw_quat,
 )
 from mujoco_warp import SetConstGroup
-from packing_env import make_packing_env, packing_env_cfg
+from packing_env import (
+  build_at_the_table,
+  draw_again,
+  layout_at_the_table,
+  make_packing_env,
+  packing_env_cfg,
+)
 from pal_mjlab.photoreal.camera_mount import TORSO_D435I
 from pal_mjlab.tasks.manipulation.eurobox.shape import LENGTH, WIDTH
 from pal_mjlab.tasks.manipulation.eurobox.spec import eurobox_weight
 from pal_mjlab.tasks.manipulation.mdp.actions import UpperBodyActionCfg
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing.scene import (
-  CRATE_ENTITIES,
-  CRATES,
-  PackingRanges,
   arm_force,
-  arrange,
-  build,
   crate_height,
   crate_pose,
   packing_scene_cfg,
+)
+from pal_mjlab.tasks.manipulation.scenarios.places import places
+from pal_mjlab.tasks.manipulation.scenarios.scene import arrange
+from pal_mjlab.tasks.manipulation.scenarios.table import Table, TableRanges
+from pal_mjlab.tasks.manipulation.scenarios.table.scene import (
+  CRATE_ENTITIES,
+  CRATES,
 )
 from test_eurobox import unpainted
 
@@ -44,7 +52,7 @@ pytestmark = pytest.mark.skipif(
   not STORED_CONTROLLERS.is_dir(), reason="needs pal_kangaroo_policies"
 )
 
-RANGES = PackingRanges()
+RANGES = TableRanges()
 HEIGHTS = (0.12, 0.17, 0.24, 0.32)
 OWN = 2
 """Oscar's crate among them, 240 mm high."""
@@ -67,7 +75,7 @@ def _place(env, name: str) -> torch.Tensor:
 
 def _crate_place(env) -> torch.Tensor:
   poses = torch.stack([_place(env, name) for name in CRATE_ENTITIES], 1)
-  return poses[torch.arange(env.num_envs), env.extras["packing"]["crate"]]
+  return poses[torch.arange(env.num_envs), places(env).layouts["table"]["crate"]]
 
 
 def _from_table(env, points: torch.Tensor) -> torch.Tensor:
@@ -125,8 +133,8 @@ def test_what_is_drawn_stays_in_its_range(env) -> None:
 
   rows, own = [], []
   for _ in range(2000):
-    arrange(env, everyone, RANGES)
-    layout = env.extras["packing"]
+    draw_again(env, RANGES)
+    layout = places(env).layouts["table"]
     used = layout["crate"]
     table, sides = torch.stack(_table(env), 1), 2 * _box_half(env)
     # From the robot, but along the sides of the table.
@@ -161,7 +169,7 @@ def test_what_is_drawn_stays_in_its_range(env) -> None:
 
 def test_one_crate_is_on_the_table_and_the_others_are_far_away(env) -> None:
   env.reset()
-  used = env.extras["packing"]["crate"]
+  used = places(env).layouts["table"]["crate"]
   for number, name in enumerate(CRATE_ENTITIES):
     place = _place(env, name)
     away = place[:, :2].norm(dim=1)
@@ -176,10 +184,9 @@ def test_one_crate_is_on_the_table_and_the_others_are_far_away(env) -> None:
 
 
 def test_box_starts_beside_the_crate(env) -> None:
-  everyone = torch.arange(env.num_envs, device=env.device)
   crate_half = torch.tensor([[LENGTH / 2, WIDTH / 2]], device=env.device)
   for _ in range(100):
-    arrange(env, everyone, RANGES)
+    draw_again(env, RANGES)
     height, depth, width, *_ = _table(env)
     box, half = _place(env, "box"), _box_half(env)
     crate = _crate_place(env)
@@ -241,7 +248,7 @@ def test_reset_leaves_the_others_alone() -> None:
   def state() -> dict[str, torch.Tensor]:
     now = {name: getattr(model, name).clone() for name in fields}
     now |= {name: getattr(data, name).clone() for name in ("qpos", "qvel", "mocap_pos")}
-    return now | {name: v.clone() for name, v in env.extras["packing"].items()}
+    return now | layout_at_the_table(env)
 
   before = state()
   env.reset(env_ids=torch.tensor([0, 2], device=env.device))
@@ -274,14 +281,14 @@ def test_nothing_moves_by_itself(env) -> None:
 
 def test_a_layout_can_be_built_again_for_another_robot(env) -> None:
   env.reset()
-  layout = {name: value.clone() for name, value in env.extras["packing"].items()}
+  layout = layout_at_the_table(env)
   box, crate, table = _place(env, "box"), _crate_place(env), _table(env)
   others = torch.arange(env.num_envs, device=env.device).roll(1)
 
-  build(env, others, layout, box, crate)
+  build_at_the_table(env, others, layout, box, crate)
 
   for name, value in layout.items():
-    assert torch.equal(env.extras["packing"][name][others], value), name
+    assert torch.equal(places(env).layouts["table"][name][others], value), name
   assert torch.allclose(_place(env, "box")[others], box, atol=1e-5)
   assert torch.allclose(_crate_place(env)[others], crate, atol=1e-5)
   for now, before in zip(_table(env), table, strict=True):
@@ -302,7 +309,7 @@ def test_every_constant_is_as_mujoco_works_it_out(env) -> None:
   assert not np.isin(env.sim.mj_model.light_mode, [int(mode) for mode in follows]).any()
   names.discard("light_poscom0")
   model = env.sim.model
-  arrange(env, torch.arange(env.num_envs, device=env.device), RANGES)
+  draw_again(env, RANGES)
   built = {name: getattr(model, name).clone() for name in names}
 
   env.sim.recompute_constants(SetConstGroup.ALL)
@@ -319,12 +326,12 @@ def test_a_dropped_box_falls_straight_down(env) -> None:
   """Wherever the robot is: they stand up to 7 m from the origin of the world."""
   env.reset()
   everyone = torch.arange(env.num_envs, device=env.device)
-  arrange(env, everyone, RANGES)  # other masses than at the reset
+  draw_again(env, RANGES)  # other masses than at the reset
   assert env.scene.env_origins[:, :2].norm(dim=1).max() > 5
-  layout = {name: value.clone() for name, value in env.extras["packing"].items()}
+  layout = layout_at_the_table(env)
   box, crate = _place(env, "box"), _crate_place(env)
   box[:, :3] = box.new_tensor([-1.0, 0.0, 2.0])  # behind the robot
-  build(env, everyone, layout, box, crate)
+  build_at_the_table(env, everyone, layout, box, crate)
   spin = torch.zeros((env.num_envs, 6), device=env.device)
   spin[:, 5] = 3.0
   env.scene["box"].write_root_link_velocity_to_sim(spin)
@@ -348,17 +355,17 @@ def test_a_reset_does_not_recompute_everything(env) -> None:
 
 def test_without_masses_of_its_own_it_says_so() -> None:
   cfg = packing_env_cfg(2)
-  del cfg.events["masses"]
+  del cfg.events["scenarios"]
   with unpainted():
     env = ManagerBasedRlEnv(cfg, get_test_device())
-  with pytest.raises(RuntimeError, match="own_masses"):
+  with pytest.raises(RuntimeError, match="share_out"):
     env.reset()
   env.close()
 
 
 def test_contacts_tell_the_hands_apart(env) -> None:
   env.reset()
-  robot, layout = env.scene["robot"], env.extras["packing"]
+  robot, layout = env.scene["robot"], places(env).layouts["table"]
   layout = {name: value.clone() for name, value in layout.items()}
   everyone = torch.arange(env.num_envs, device=env.device)
   tips = ["gripper_left_fingertip_left_link", "gripper_right_fingertip_left_link"]
@@ -367,7 +374,7 @@ def test_contacts_tell_the_hands_apart(env) -> None:
   box, crate = _place(env, "box"), _crate_place(env)
   box[:, :3], crate[:, :3] = tips.unbind(1)
 
-  build(env, everyone, layout, box, crate)
+  build_at_the_table(env, everyone, layout, box, crate)
   env.sim.forward()
   env.scene.update(0.0)
 
@@ -378,7 +385,7 @@ def test_contacts_tell_the_hands_apart(env) -> None:
 
 
 def test_a_range_without_width_fixes_its_value(env) -> None:
-  fixed = PackingRanges(
+  fixed = TableRanges(
     table_height=(0.75, 0.75),
     table_edge=(0.3, 0.3),
     table_aside=(0.05, 0.05),
@@ -389,7 +396,7 @@ def test_a_range_without_width_fixes_its_value(env) -> None:
     crate_turn=(90.0, 90.0),
     own_crate_share=1.0,
   )
-  arrange(env, torch.arange(env.num_envs, device=env.device), fixed)
+  draw_again(env, fixed)
 
   height, _, _, *stands = _table(env)
   assert torch.allclose(height, torch.full_like(height, 0.75))
@@ -398,13 +405,13 @@ def test_a_range_without_width_fixes_its_value(env) -> None:
   assert torch.allclose(2 * _box_half(env)[:, 0], torch.full_like(height, 0.1))
   inwards = _from_table(env, _place(env, "box")[:, None, :2])[:, 0, 0]
   assert torch.allclose(inwards, torch.full_like(height, 0.45 - 0.3), atol=1e-4)
-  assert (env.extras["packing"]["crate"] == OWN).all()
+  assert (places(env).layouts["table"]["crate"] == OWN).all()
   half_turn = torch.deg2rad(torch.full_like(height, (90.0 + 10.0) / 2))
   assert torch.allclose(_crate_place(env)[:, 3], half_turn.cos())
 
 
 def test_the_scene_has_the_entities_of_the_plan() -> None:
-  scene = packing_scene_cfg(1)
+  scene = packing_scene_cfg(1, [Table()])
   assert set(scene.entities) == {"robot", "table", "box", *CRATE_ENTITIES}
   assert CRATE_ENTITIES == ("crate_120", "crate_170", "crate_240", "crate_320")
 

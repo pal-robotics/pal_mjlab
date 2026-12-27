@@ -58,11 +58,7 @@ from pal_mjlab.tasks.manipulation.packing.progress import (
   touched,
 )
 from pal_mjlab.tasks.manipulation.packing.scene import (
-  CRATE_ENTITIES,
-  PackingRanges,
-  arrange,
   crate_height,
-  packing_events,
   packing_scene_cfg,
   packing_sim_cfg,
 )
@@ -70,6 +66,13 @@ from pal_mjlab.tasks.manipulation.packing.starts import (
   KINDS,
   StartStates,
   start_at,
+)
+from pal_mjlab.tasks.manipulation.scenarios.places import facts
+from pal_mjlab.tasks.manipulation.scenarios.scene import arrange, scene_events
+from pal_mjlab.tasks.manipulation.scenarios.table.scene import (
+  CRATE_ENTITIES,
+  Table,
+  TableRanges,
 )
 
 
@@ -96,8 +99,9 @@ class MakeGraspsCfg:
   device: str = "cuda:0"
 
 
-_RANGES = PackingRanges(table_aside=(0.0, 0.0), table_turn=(0.0, 0.0))
+_RANGES = TableRanges(table_aside=(0.0, 0.0), table_turn=(0.0, 0.0))
 """Whether a table fits under a grasp is only worked out for one that stands square."""
+_TABLE = Table(_RANGES)
 SIDES = ("left", "right")
 _AWAY = 10.0
 """Metres ahead, where table and crate are while a grasp is made."""
@@ -121,10 +125,10 @@ _SCENE = ("crate/", "layout/crate", "layout/table")
 def grasping_env(num_envs: int, device: str) -> ManagerBasedRlEnv:
   """The packing scene without rewards or an end."""
   cfg = ManagerBasedRlEnvCfg(
-    scene=packing_scene_cfg(num_envs),
+    scene=packing_scene_cfg(num_envs, [_TABLE]),
     observations={},
     actions={"upper_body": UpperBodyActionCfg(), "grippers": GripperActionCfg()},
-    events=packing_events(_RANGES),
+    events=scene_events([_TABLE]),
     sim=packing_sim_cfg(),
     decimation=4,
     episode_length_s=math.inf,
@@ -163,7 +167,7 @@ def make_grasps(
   # A quarter of the boxes in the hand still have to be lifted off the table.
   made["in_hand"].append(StartStates.join(resting).first(count // 4))
   if known:
-    in_air = known.take(known.over_table() > 0.01)
+    in_air = known.take(over_table(known) > 0.01)
     for kind in ("in_hand", "over_crate", "inside"):
       made[kind].append(in_air.take(in_air.kind == KINDS.index(kind)))
   while missing("in_hand"):
@@ -228,6 +232,13 @@ def add_turned(maker: GraspMaker, library: StartStates, count: int) -> StartStat
   # Every five degrees.
   parts = torch.cat(angles) / math.radians(5) + 36
   return StartStates.join([StartStates.join(made).take(_evenly(parts, count)), library])
+
+
+def over_table(states: StartStates) -> torch.Tensor:
+  """(n,) metres from the table's top up to the lowest corner of the box."""
+  pose, half = states.values["box/pose"], states.values["layout/box_half"]
+  tall = (matrix_from_quat(pose[:, 3:])[:, 2].abs() * half).sum(1)
+  return pose[:, 2] - tall - states.values["layout/table_height"]
 
 
 def _evenly(values: torch.Tensor, count: int) -> torch.Tensor:
@@ -427,10 +438,10 @@ class GraspMaker:
     holders = [] if kind == "at_box" else ["grippers"]
     holders += ["table"] if on_table else []
     found = dict(states.values)
-    lowest = states.over_table() + found["layout/table_height"]
+    lowest = over_table(states) + found["layout/table_height"]
     fits = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     for _ in range(24):
-      arrange(env, everyone, _RANGES)
+      arrange(env, everyone, _TABLE, _RANGES)
       drawn = StartStates.capture(env, everyone).values
       trial = {k: v for k, v in drawn.items() if k.startswith(_SCENE)}
       trial = {**states.values, **trial}
@@ -539,7 +550,7 @@ class GraspMaker:
     env, everyone = self.env, self.everyone
     env.sim.reset(everyone)
     env.scene.reset(everyone)
-    arrange(env, everyone, _RANGES)
+    arrange(env, everyone, _TABLE, _RANGES)
     ahead = _AWAY + env.scene.env_origins[:, 0]
     env.sim.data.mocap_pos[:, env.scene["table"].indexing.mocap_id, 0] = ahead
     for number, name in enumerate((*CRATE_ENTITIES, "box")):
@@ -559,7 +570,7 @@ class GraspMaker:
 
     In the hand's frame, x points out of it and y from finger to finger.
     """
-    half = self.env.extras["packing"]["box_half"]
+    half = facts(self.env)["box_half"]
     row = half[:, 0]
     second = torch.rand_like(row) < 0.5
     turn = math.pi * (torch.rand_like(row) - 0.5)
@@ -970,9 +981,9 @@ def main(cfg: MakeGraspsCfg) -> None:
   maker = GraspMaker(env)
   ready = cfg.add_turned_to or cfg.add_way_to
   if ready:
-    library = StartStates.load(ready, cfg.device)
+    library = StartStates.load(ready, cfg.device, _TABLE)
   else:
-    known = StartStates.load(cfg.renew, cfg.device) if cfg.renew else None
+    known = StartStates.load(cfg.renew, cfg.device, _TABLE) if cfg.renew else None
     library, shares = make_grasps(maker, cfg.count, cfg.scenes, known)
     worked = ", ".join(f"{share:.0%} {kind}" for kind, share in shares.items())
     print(f"Of the tries worked {worked}.")

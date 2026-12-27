@@ -1,5 +1,6 @@
 """What a real robot does differently from ours, drawn anew for every robot of a training."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from mjlab.envs.mdp import dr, push_by_setting_velocity
@@ -7,6 +8,7 @@ from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
 from pal_mjlab.photoreal.randomize import VARIED, PhotorealRanges
+from pal_mjlab.tasks.manipulation.scenarios.scenario import Scenario
 
 Range = tuple[float, float]
 
@@ -20,7 +22,7 @@ class Hardening:
   damping: Range = (0.8, 1.2)
   """The same."""
   box_friction: Range = (0.2, 1.0)
-  """Between the box and the table. In a test with 0.3, where the policy had only known 1.0,
+  """Between the box and a table. In a test with 0.3, where the policy had only known 1.0,
   it packed 74 % instead of 91 %: the box slid away from the hand."""
   push: float = 0.3
   """m/s and rad/s that a push adds at most, forwards, sideways and turning."""
@@ -36,7 +38,23 @@ class Hardening:
   that sees, which is 7 to 9 ms on the robot of Imai et al., 2021."""
 
 
-def hardening_events(ranges: Hardening) -> dict[str, EventTermCfg]:
+def hardening_events(
+  ranges: Hardening, scenarios: Sequence[Scenario]
+) -> dict[str, EventTermCfg]:
+  # MuJoCo takes the greater of the two frictions, and surfaces have 1.0 by themselves.
+  lowest = (ranges.box_friction[0], ranges.box_friction[0])
+  surfaces = {
+    f"{entity}_friction": EventTermCfg(
+      func=dr.geom_friction,
+      mode="startup",
+      params={
+        "ranges": lowest,
+        "asset_cfg": SceneEntityCfg(entity, geom_names=geoms),
+      },
+    )
+    for scenario in scenarios
+    for entity, geoms in scenario.surfaces.items()
+  }
   motors = SceneEntityCfg("robot", actuator_names=("(?!gripper_).*",))
   push = (-ranges.push, ranges.push)
   return {
@@ -54,15 +72,7 @@ def hardening_events(ranges: Hardening) -> dict[str, EventTermCfg]:
       mode="startup",
       params={"ranges": ranges.box_friction, "asset_cfg": SceneEntityCfg("box")},
     ),
-    # MuJoCo takes the greater of the two, and the table has 1.0 by itself.
-    "table_friction": EventTermCfg(
-      func=dr.geom_friction,
-      mode="startup",
-      params={
-        "ranges": (ranges.box_friction[0], ranges.box_friction[0]),
-        "asset_cfg": SceneEntityCfg("table", geom_names=("top",)),
-      },
-    ),
+    **surfaces,
     "push": EventTermCfg(
       func=push_by_setting_velocity,
       mode="interval",
