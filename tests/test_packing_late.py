@@ -99,7 +99,8 @@ def test_only_the_training_gets_late_pictures() -> None:
     ranges.image_delay,
     ranges.image_delay_spread,
   )
-  assert ranges.image_delay[0] > ranges.image_delay_spread > 0
+  assert ranges.image_delay[0] == 0, "else it may come to rely on a delay"
+  assert ranges.image_delay_spread > 0
   camera = load_env_cfg(CAMERA_TASK, play=True).scene.sensors[0]
   assert (camera.delay, camera.delay_spread) == ((0.0, 0.0), 0.0)
 
