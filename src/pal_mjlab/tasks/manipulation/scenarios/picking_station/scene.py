@@ -227,7 +227,9 @@ class PickingStation(Scenario):
       place = EntityCfg.InitialStateCfg(pos=(x - 5.0 * number, y, z))
       return EntityCfg(spec_fn=spec_fn, init_state=place)
 
-    full = partial(_carried_crate, self.crates["station_full"], label_ahead=True)
+    height = self.crates["station_full"]
+    # Lower walls have no room for the large label.
+    full = partial(_carried_crate, height, label_ahead=height > 0.2)
     boxes = {
       name: box_cfg((-25.0, 1.0 + number, 0.05))
       for number, name in enumerate(self.boxes)

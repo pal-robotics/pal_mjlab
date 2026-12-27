@@ -102,6 +102,20 @@ def _layout(env) -> dict[str, torch.Tensor]:
   return places(env).layouts["picking_station"]
 
 
+@pytest.mark.parametrize("height", [0.24, 0.12])
+def test_the_label_is_on_the_wall_of_the_tilted_crate(height: float) -> None:
+  spec = PickingStation(crate_height=height).entities()["station_full"].spec_fn()
+  model = spec.compile()
+  label = model.geom("label").id
+  start = model.mesh_vertadr[model.geom_dataid[label]]
+  count = model.mesh_vertnum[model.geom_dataid[label]]
+  points = model.mesh_vert[start : start + count].astype(float).copy()
+  for i, point in enumerate(points):
+    mujoco.mju_rotVecQuat(points[i], point, model.geom_quat[label])
+  up = points[:, 2] + model.geom_pos[label, 2]
+  assert 0 < up.min() and up.max() < height - 0.02
+
+
 def test_feet_sink_into_the_foam_as_far_as_it_is_soft() -> None:
   """And robots at the table stand on the hard floor that they always had."""
   soft = StationRanges(sink=(0.006, 0.006))
