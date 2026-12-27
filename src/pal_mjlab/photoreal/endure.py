@@ -63,7 +63,7 @@ def _start_over(env: ManagerBasedRlEnv) -> None:
 def endure(cfg: EndureCfg) -> bool:
   """Print a line every minute and at the end, and return whether all of them were good.
 
-  Good is that no more memory is in use than at first, and no light is an invalid number.
+  Good is that at no step more memory is in use than at first, and no light is an invalid number.
   """
   packs, device = list(cfg.packs), cfg.device
   env_cfg = demo_env_cfg(
@@ -80,7 +80,7 @@ def endure(cfg: EndureCfg) -> bool:
   pixels = camera.cfg.mount.height * camera.cfg.mount.width
   counts = wp.zeros(3, dtype=wp.int32, device=device)
   start = last = swapped = time.perf_counter()
-  good, over, resets, most, first = True, False, 0, 0, 0
+  good, over, resets, most, first, used = True, False, 0, 0, 0, 0
   while not over:
     actions = 0.2 * torch.randn((cfg.num_envs, size), device=device)
     timed_out = int(env.step(actions)[3].sum())
@@ -88,12 +88,13 @@ def endure(cfg: EndureCfg) -> bool:
     shown = [camera._linear, camera.foreground.coverage, camera.room_distance]
     inputs = [*shown, wp.from_torch(camera._drawn)]
     wp.launch(_count, camera._linear.shape, inputs, [counts], device=device)
+    # raywarp lets go of its working memory in steps without an image.
+    used = max(used, arrays_mib(device))
 
     now = time.perf_counter()
     over = now - start > 60 * cfg.minutes
     if over or now - last > 60 * cfg.report_minutes:
       images, invalid, gaps = counts.numpy().tolist()
-      used = arrays_mib(device)
       first = first or used
       line = {
         "minute": round((now - start) / 60, 1),
@@ -110,7 +111,7 @@ def endure(cfg: EndureCfg) -> bool:
       }
       print(json.dumps(line), flush=True)
       good, last = good and line["good"], time.perf_counter()
-      resets = most = 0
+      resets = most = used = 0
       counts.zero_()
     if not over and now - swapped > 60 * cfg.swap_minutes:
       began, packs = time.perf_counter(), packs[1:] + packs[:1]
