@@ -20,10 +20,10 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.scripts.train import TrainConfig
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
 from mjlab.utils.lab_api.math import quat_apply, yaw_quat
+from pal_mjlab.photoreal.backgrounds import read_rooms
 from pal_mjlab.photoreal.scene_pack import make_pack
 from pal_mjlab.tasks.manipulation.mdp.controller import STORED_CONTROLLERS
 from pal_mjlab.tasks.manipulation.packing import CAMERA_TASK
-from pal_mjlab.tasks.manipulation.packing.camera import read_rooms
 from pal_mjlab.tasks.manipulation.packing.env_cfg import packing_camera_env_cfg
 from pal_mjlab.tasks.manipulation.packing.evaluate import Film, run_episodes
 from pal_mjlab.tasks.manipulation.packing.starts import KINDS, StartStates

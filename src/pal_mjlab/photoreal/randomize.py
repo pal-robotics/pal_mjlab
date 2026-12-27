@@ -1,5 +1,6 @@
 """How different one environment looks from the next."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -81,6 +82,7 @@ def randomize_look(
   sensor_name: str,
   ranges: PhotorealRanges = VARIED,
   materials: dict[str, str] | None = None,
+  enter: "Callable[[ManagerBasedRlEnv, torch.Tensor, str], None]" = randomize_room,
 ) -> None:
   """Reset event: another room, light, camera and other materials for each environment.
 
@@ -90,6 +92,7 @@ def randomize_look(
       it is a pattern of names too, for an object that brings its own choice. "" keeps their
       look and changes their brightness. Each needs an object of its own, or several change
       together.
+    enter: what chooses each environment's place in a room.
   """
   camera = env.scene[sensor_name]
   assert isinstance(camera, PhotorealCamera)
@@ -97,7 +100,7 @@ def randomize_look(
     env_ids = torch.arange(env.num_envs, device=env.device)
   if len(env_ids) == 0:
     return
-  randomize_room(env, env_ids, sensor_name)
+  enter(env, env_ids, sensor_name)
   numbers = _Numbers(camera.dice.roll(env_ids, 18))
 
   strength = numbers.stops(ranges.light_strength)

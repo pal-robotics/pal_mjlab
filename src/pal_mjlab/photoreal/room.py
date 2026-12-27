@@ -99,6 +99,11 @@ class RoomPool:
     self.clear_headings = torch.tensor(
       np.array([pack.clear_headings[i] for pack, i in chosen]), device=device
     )
+    number = {id(pack): number for number, pack in enumerate(loaded)}
+    self.pack_of_spot = [number[id(pack)] for pack, _ in chosen]
+    """For each spot, which of the packs it is from."""
+    self.belongs_to = [pack.belongs_to for pack, _ in chosen]
+    """For each spot, the thing that its room belongs to, or ""."""
     points = np.array([[*pack.spot_xy[i], pack.floor_z] for pack, i in chosen])
     self.spot_points = wp.array(points.astype("f4"), dtype=wp.vec3, device=device)
 

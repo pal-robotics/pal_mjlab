@@ -170,6 +170,28 @@ class PhotorealCamera(Sensor[PhotorealImages]):
       self._floor[env_ids] = env_origins[env_ids, 2]
     self._to_place[env_ids] = True
 
+  def align(
+    self,
+    env_ids: torch.Tensor,
+    spot: torch.Tensor,
+    origin: torch.Tensor,
+    turn: torch.Tensor,
+  ) -> None:
+    """Show environments a spot's room where it belongs, whatever the camera looks at.
+
+    `origin` (len(env_ids), 3) is where the room's own origin is in the world, and `turn` how
+    far the room is turned about the vertical there, radians to the left.
+    """
+    points = wp.to_torch(self.pool.spot_points)[spot.long()]
+    x, y, z = points.unbind(1)
+    cos, sin = turn.cos(), turn.sin()
+    way = torch.stack([cos * x - sin * y, sin * x + cos * y, z], 1)
+    wp.to_torch(self.rooms.spot)[env_ids] = spot.to(torch.int32)
+    wp.to_torch(self.rooms.yaw)[env_ids] = -turn.to(torch.float32)
+    wp.to_torch(self.rooms.origin)[env_ids] = (origin + way).to(torch.float32)
+    self._to_place[env_ids] = False
+    self._to_light[env_ids] = True
+
   def swap(self, packs: Sequence[str | Path]) -> None:
     """Show other rooms, for more of them than the GPU can hold.
 
@@ -321,10 +343,20 @@ def randomize_room(
   assert isinstance(camera, PhotorealCamera)
   if env_ids is None:
     env_ids = torch.arange(env.num_envs, device=env.device)
-  if len(env_ids) == 0:
-    return
+  if len(env_ids) > 0:
+    every = torch.arange(camera.pool.num_spots, device=env.device)
+    stand_anywhere(env, env_ids, camera, every)
+
+
+def stand_anywhere(
+  env: "ManagerBasedRlEnv",
+  env_ids: torch.Tensor,
+  camera: PhotorealCamera,
+  spots: torch.Tensor,
+) -> None:
+  """Stand each of these environments on one of these spots, facing a free square metre."""
   which, where, aside = camera.dice.roll(env_ids, 3).unbind(1)
-  spot = (which * camera.pool.num_spots).long()
+  spot = spots[(which * len(spots)).long()]
   clear = camera.pool.clear_headings[spot].cumsum(1)
   heading = (clear > (where * clear[:, -1])[:, None]).int().argmax(1)
   turn = heading + aside - 0.5

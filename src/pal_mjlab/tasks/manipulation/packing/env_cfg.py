@@ -26,6 +26,7 @@ from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.utils.noise import UniformNoiseCfg
 from mjlab.viewer import ViewerConfig
 
+from pal_mjlab.photoreal.backgrounds import EVERY_BACKGROUND
 from pal_mjlab.tasks.manipulation.mdp.actions import (
   GripperActionCfg,
   UpperBodyActionCfg,
@@ -259,18 +260,23 @@ def packing_camera_env_cfg(
   num_envs: int = 1,
   starts: str | None = None,
   play: bool = False,
+  backgrounds: str = EVERY_BACKGROUND,
   rooms: str = "",
   textures: str = "",
   backbone: str = "",
 ) -> ManagerBasedRlEnvCfg:
   """The same task from images. What differs is only what the policy gets.
 
+  `backgrounds` are names from the library, separated by commas.
+
   The three folders are described in `PackingCameraCfg` and `Patches`. Without them, they are
   looked for under the folder in the environment variable PAL_PHOTOREAL_DATA. `play` allows
   the rooms that are kept for testing.
   """
   cfg = packing_env_cfg(num_envs, starts, play)
-  camera = PackingCameraCfg(rooms=rooms, textures=textures, for_testing=play)
+  camera = PackingCameraCfg(
+    backgrounds=backgrounds, rooms=rooms, textures=textures, for_testing=play
+  )
   cfg.scene.sensors = (camera, *cfg.scene.sensors)  # `sensors.0` on the command line
   cfg.events |= look_events()
   if not play:

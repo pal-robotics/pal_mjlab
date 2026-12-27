@@ -1,8 +1,11 @@
 """Where a camera sits on the robot, and the light it needs in the scene."""
 
+import math
 from dataclasses import dataclass
 
 import mujoco
+import torch
+from mjlab.utils.lab_api.math import quat_apply_inverse
 
 MAIN_LIGHT = "room_main_light"
 """The light that stands for a room's window or lamp. The physics does not know it."""
@@ -42,3 +45,19 @@ TORSO_D435I = CameraMount(
   quat=(0.61237, 0.35355, -0.35355, -0.61237),
   fovy=42.5,
 )
+
+
+def in_picture(
+  points: torch.Tensor, quat: torch.Tensor, pos: torch.Tensor
+) -> torch.Tensor:
+  """Whether the upper torso camera has these points in its picture, by geometry alone.
+
+  `points`, `quat` and `pos` have as many rows. The last two are of the body that the camera
+  is fixed to.
+  """
+  camera, eye = points.new_tensor(TORSO_D435I.quat), points.new_tensor(TORSO_D435I.pos)
+  local = quat_apply_inverse(quat, points - pos) - eye
+  x, y, z = quat_apply_inverse(camera.expand_as(quat), local).unbind(-1)
+  high = math.tan(math.radians(TORSO_D435I.fovy / 2))
+  wide = high * TORSO_D435I.width / TORSO_D435I.height
+  return (z < 0) & (x.abs() < -z * wide) & (y.abs() < -z * high)

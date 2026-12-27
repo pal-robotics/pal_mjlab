@@ -9,14 +9,13 @@ import torch
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse, yaw_quat
 
-from pal_mjlab.photoreal.camera_mount import TORSO_D435I
+from pal_mjlab.photoreal.camera_mount import TORSO_D435I, in_picture
 from pal_mjlab.tasks.manipulation.eurobox.shape import FLOOR, INNER_LENGTH, INNER_WIDTH
 from pal_mjlab.tasks.manipulation.packing.scene import (
   CRATE_ENTITIES,
   arm_force,
   crate_height,
   crate_pose,
-  in_picture,
 )
 
 if TYPE_CHECKING:

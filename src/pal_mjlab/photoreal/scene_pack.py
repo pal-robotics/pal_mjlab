@@ -56,6 +56,9 @@ class ScenePack:
   """bool (s, HEADINGS), where the robot can work and the scan has no holes."""
   probes: Probes
   """Four to a spot, spot by spot, in the order of PROBE_OFFSETS."""
+  belongs_to: str = ""
+  """The name of something that exists once in the world and stands in this room, if there is
+  such a thing. The room is then in its axes, and shown around it where a scene has it."""
 
   def save(self, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
@@ -71,6 +74,7 @@ class ScenePack:
       "spot_xy": self.spot_xy.tolist(),
       "clear_headings": self.clear_headings.astype(int).tolist(),
       "probe_position": self.probes.position.tolist(),
+      "belongs_to": self.belongs_to,
     }
     # Images first: a folder with a scene.json is a complete one, also while baking again.
     (folder / "scene.json").unlink(missing_ok=True)
@@ -100,6 +104,7 @@ class ScenePack:
         rgb=np.load(folder / "rgb.npy", mmap_mode="r"),
         distance=np.load(folder / "distance.npy", mmap_mode="r"),
       ),
+      belongs_to=about.get("belongs_to", ""),
     )
 
 

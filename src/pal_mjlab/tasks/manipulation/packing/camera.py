@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,6 +14,12 @@ from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.sensor import SensorCfg
 
+from pal_mjlab.photoreal.backgrounds import (
+  EVERY_BACKGROUND,
+  background_lists,
+  find_data,
+  read_rooms,
+)
 from pal_mjlab.photoreal.encoder import PatchEncoder
 from pal_mjlab.photoreal.randomize import randomize_look
 from pal_mjlab.photoreal.sensor import (
@@ -33,40 +38,6 @@ if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
 
 CAMERA = "camera"
-_DATA = "PAL_PHOTOREAL_DATA"
-"""The environment variable that names the folder with `scans` and `backbones`."""
-
-
-def _find(given: str, usual: str) -> Path:
-  """The folder or file that was given, or where it usually is."""
-  if given:
-    return Path(given)
-  if _DATA not in os.environ:
-    raise ValueError(f"give the path of {usual}, or set {_DATA} to the folder it is in")
-  return Path(os.environ[_DATA]) / usual
-
-
-def read_rooms(path: Path, for_testing: bool = False) -> tuple[str, ...]:
-  """The folders of scene packs that a file lists, one in each line, from its own folder.
-
-  Unless this is `for_testing`, there has to be a `test_rooms.txt` beside it, and the rooms
-  in that are refused: the policy is judged in them, so it must never have seen them.
-  """
-  rooms = path.read_text().split()
-  kept = path.with_name("test_rooms.txt")
-  if not for_testing:
-    if not kept.is_file():
-      raise ValueError(
-        f"{kept} is missing, so nobody knows which rooms are kept for testing. If there "
-        "are none, make an empty file"
-      )
-    unseen = {Path(room).parts[0] for room in kept.read_text().split()}
-    wrong = [room for room in rooms if unseen.intersection(Path(room).parts)]
-    if wrong:
-      raise ValueError(
-        f"{path} would train in rooms that are kept for testing: {wrong}"
-      )
-  return tuple(str(path.parent / room) for room in rooms)
 
 
 class PackingCamera(PhotorealCamera):
@@ -137,8 +108,11 @@ class PackingCameraCfg(SensorCfg):
   """The camera of the packing task. Its folders are looked for when it is built."""
 
   name: str = CAMERA
+  backgrounds: str = EVERY_BACKGROUND
+  """Names from the library `BACKGROUNDS`, separated by commas. Robots are spread evenly over
+  all of their places."""
   rooms: str = ""
-  """A list for `read_rooms`. By default `scans/training_rooms.txt`."""
+  """A list of rooms for `read_rooms`, instead of the backgrounds."""
   textures: str = ""
   """What table and box can be made of. By default `scans/textures`."""
   for_testing: bool = False
@@ -157,12 +131,12 @@ class PackingCameraCfg(SensorCfg):
         f"with a delay_spread of {self.delay_spread} s, images that are taken every "
         f"{self.period} s could overtake each other"
       )
-    rooms = _find(self.rooms, "scans/training_rooms.txt")
+    lists = [Path(self.rooms)] if self.rooms else background_lists(self.backgrounds)
     return PackingCamera(
       PhotorealCameraCfg(
         name=self.name,
-        packs=read_rooms(rooms, self.for_testing),
-        textures=str(_find(self.textures, "scans/textures")),
+        packs=tuple(r for one in lists for r in read_rooms(one, self.for_testing)),
+        textures=str(find_data(self.textures, "scans/textures")),
         num_spots=self.num_spots,
         period=self.period,
       ),
@@ -180,7 +154,7 @@ class Patches:
   """
 
   def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedRlEnv) -> None:
-    folder = _find(cfg.params["backbone"], "backbones/dinov3_vits16")
+    folder = find_data(cfg.params["backbone"], "backbones/dinov3_vits16")
     self.encoder = PatchEncoder(folder, device=env.device)
     shape = (env.num_envs, self.encoder.num_patches, self.encoder.dim)
     self._patches = torch.zeros(shape, dtype=torch.float16, device=env.device)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -17,9 +16,9 @@ from mjlab.scene import SceneCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg, SensorCfg
 from mjlab.sim import SimulationCfg
 from mjlab.terrains import TerrainEntityCfg
-from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
+from mjlab.utils.lab_api.math import quat_apply
 
-from pal_mjlab.photoreal.camera_mount import TORSO_D435I
+from pal_mjlab.photoreal.camera_mount import TORSO_D435I, in_picture
 from pal_mjlab.photoreal.demo_scene import dressed_robot_spec, table_parts, table_spec
 from pal_mjlab.robots import get_kangaroo_moving_grippers_robot_cfg
 from pal_mjlab.robots.pal_kangaroo.pal_pro_gripper import grasping_solver_cfg
@@ -551,19 +550,3 @@ def _is_behind(
   enters = sides.amin(0).amax(-1).clamp(min=0)
   leaves = sides.amax(0).amin(-1).clamp(max=1)
   return (enters < leaves) & (torch.lerp(eye[..., 2], points[..., 2], leaves) < rim)
-
-
-def in_picture(
-  points: torch.Tensor, quat: torch.Tensor, pos: torch.Tensor
-) -> torch.Tensor:
-  """Whether the upper torso camera has these points in its picture, by geometry alone.
-
-  `points`, `quat` and `pos` have as many rows. The last two are of the body that the camera
-  is fixed to.
-  """
-  camera, eye = points.new_tensor(TORSO_D435I.quat), points.new_tensor(TORSO_D435I.pos)
-  local = quat_apply_inverse(quat, points - pos) - eye
-  x, y, z = quat_apply_inverse(camera.expand_as(quat), local).unbind(-1)
-  high = math.tan(math.radians(TORSO_D435I.fovy / 2))
-  wide = high * TORSO_D435I.width / TORSO_D435I.height
-  return (z < 0) & (x.abs() < -z * wide) & (y.abs() < -z * high)
