@@ -31,6 +31,9 @@ from pal_mjlab.tasks.manipulation.scenarios.picking_station.conveyor import (
   carry,
   move_crates,
 )
+from pal_mjlab.tasks.manipulation.scenarios.picking_station.station.foam import (
+  foam_contact,
+)
 from pal_mjlab.tasks.manipulation.scenarios.picking_station.station.measures import (
   measures,
 )
@@ -65,6 +68,7 @@ _TIPPING = 0.12
 """Metres before and behind that edge on which it tips."""
 _CELLS = (3, 2)
 """Several boxes start in cells of the crate's floor, so many along its length and width."""
+_FEET = ".*_foot.*_collision"
 _GAP = 0.001
 """Metres between a box and the wall that it leans on."""
 
@@ -77,6 +81,9 @@ class StationRanges:
   """How high the robot stands over the showroom's floor. The platform is measured to 0.202
   when it is lowered, give or take 8 mm. It can go up, but then the robot has to stand further
   away, because its knees meet the padded panels."""
+  sink: tuple[float, float] = (0.002, 0.006)
+  """How far a sole with 40 kg on it sinks into the platform, which is made of foam. A guess:
+  nobody measured it. Not above 6 mm, see `foam.py`."""
   ahead: tuple[float, float] = (0.25, 0.29)
   """How far the counter's edge is from the robot. Below 0.25 its knees touch the pads."""
   aside: tuple[float, float] = (-0.04, 0.04)
@@ -152,7 +159,8 @@ def _neighbours(height: float) -> mujoco.MjSpec:
 
 
 def _station() -> mujoco.MjSpec:
-  """All that stands still. What the robot stands on is the simulation's ground."""
+  """All that stands still. What the robot stands on is the simulation's ground, and
+  `put_up` makes it soft."""
   spec = station_spec(crates=("waiting",))
   for geom in list(spec.geoms):
     if geom.name.startswith("platform_") and geom.name.endswith("_collision"):
@@ -244,6 +252,7 @@ class PickingStation(Scenario):
     half = (low + (high - low) * size) / 2
     return {
       "platform": _between(ranges.platform, row),
+      "sink": _between(ranges.sink, row),
       "ahead": _between(ranges.ahead, row),
       "aside": _between(ranges.aside, row),
       "turn": torch.deg2rad(_between(ranges.turn, row)),
@@ -299,6 +308,12 @@ class PickingStation(Scenario):
       now = layout[f"{conveyor.name}_at"]
       carry(env, env_ids, conveyor, origin, layout, now, now)
     model, rows = env.sim.model, env_ids[:, None]
+    # The feet have priority over the ground. So they bring how soft it is.
+    robot = env.scene["robot"]
+    feet = robot.indexing.geom_ids[robot.find_geoms(_FEET)[0]]
+    soft = foam_contact(layout["sink"].cpu().numpy())
+    for field, values in zip((model.geom_solref, model.geom_solimp), soft, strict=True):
+      field[rows, feet] = torch.as_tensor(values).to(field)[:, None]
     crates = (*self.crates, "station_neighbours")
     geoms = torch.cat([env.scene[name].indexing.geom_ids for name in crates])
     model.geom_friction[rows, geoms, 0] = layout["crate_friction"][:, None]

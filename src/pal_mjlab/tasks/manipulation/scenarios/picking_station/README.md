@@ -7,8 +7,9 @@ crate with a box in it on the ramp behind.
 - **Where things are** is in `measurements.yaml`: metres, z up from the showroom's floor, below the
   middle of the counter's front edge, +x into the station, +y to the operator's left. Every number
   has its source, a published one, a photo or a guess, and its uncertainty.
-- **What varies** is in `StationRanges`: how exactly the robot stands at the counter, which of the
-  two lanes of the ramp the tilted crate is on, and the box. Everything else is as measured.
+- **What varies** is in `StationRanges`: how exactly the robot stands at the counter, how soft the
+  foam under its feet is, which of the two lanes of the ramp the tilted crate is on, and the box.
+  Everything else is as measured.
 - **It offers** the box, the crate below the robot's opening, and how high that crate stands.
 - **Its landmark** is `mecalux_pick_station`: the background `showroom` belongs to it.
 
@@ -18,6 +19,7 @@ crate with a box in it on the ramp behind.
   padded panels; further away or on the raised platform it does not reach the tilted crate.
 - **Its camera does not see the box.** The front wall of the tilted crate hides it. With a crate of
   120 mm, `PickingStation(crate_height=0.12)`, it sees most of what it can reach.
+- The platform is a foam mat: a foot sinks in by 2 to 6 mm, which is a guess.
 - The light at the opening that the robot stands at is on, the others are off. In Mecalux's
   photographs all six are on.
 - In 62 % of 48 random starts, a whole pick could be planned in which the robot touches nothing (75 %

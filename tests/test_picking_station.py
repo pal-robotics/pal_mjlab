@@ -31,6 +31,7 @@ from pal_mjlab.tasks.manipulation.scenarios.picking_station import (
 from pal_mjlab.tasks.manipulation.scenarios.picking_station.conveyor import send
 from pal_mjlab.tasks.manipulation.scenarios.places import facts, places
 from pal_mjlab.tasks.manipulation.scenarios.scene import put
+from pal_mjlab.tasks.manipulation.scenarios.table import Table
 from test_eurobox import unpainted
 
 pytestmark = pytest.mark.skipif(
@@ -99,6 +100,34 @@ def _in(env, crate: str, box: str) -> tuple[torch.Tensor, torch.Tensor]:
 
 def _layout(env) -> dict[str, torch.Tensor]:
   return places(env).layouts["picking_station"]
+
+
+def test_feet_sink_into_the_foam_as_far_as_it_is_soft() -> None:
+  """And robots at the table stand on the hard floor that they always had."""
+  soft = StationRanges(sink=(0.006, 0.006))
+  cfg = packing_env_cfg([Table(), PickingStation(soft)], 4)
+  with unpainted():
+    env = ManagerBasedRlEnv(cfg, "cpu")
+  env.reset(seed=0)
+  robot, model = env.scene["robot"], env.sim.model
+  ids, names = robot.find_geoms(".*_foot.*_collision")
+  feet = robot.indexing.geom_ids[ids]
+  table = places(env).which == 0
+  usual = env.sim.get_default_field("geom_solref")[feet]
+  assert torch.equal(model.geom_solref[table][:, feet], usual.expand(2, -1, -1))
+  low = []
+  _wait(env, 50)
+  for _ in range(25):
+    _wait(env, 1)
+    low.append(env.sim.data.geom_xpos[:, feet, 2] - model.geom_size[:, feet, 0])
+  deep = -torch.stack(low).mean((0, 2))
+  # Half of Kangaroo, on 12 springs that give way by 6 mm under 40 kg.
+  mass = env.sim.get_default_field("body_mass")[robot.indexing.body_ids].sum()
+  assert deep[~table].tolist() == pytest.approx(
+    [0.006 * float(mass) / 80] * 2, abs=1e-3
+  )
+  assert deep[table].max() < deep[~table].min() / 2
+  env.close()
 
 
 def test_the_crates_are_where_they_were_measured(env) -> None:

@@ -43,6 +43,8 @@ SCENE_FIELDS = (
   "geom_pos",
   "geom_size",
   "geom_friction",
+  "geom_solref",
+  "geom_solimp",
   "body_gravcomp",
   "body_invweight0",
   "dof_invweight0",
