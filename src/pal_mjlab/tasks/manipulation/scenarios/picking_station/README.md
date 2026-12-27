@@ -15,7 +15,7 @@ crate with a box in it on the ramp behind.
 
 ## What to know before training here
 
-- The robot stands on the lowered platform, 25 to 29 cm from the counter. Closer, its knees touch the
+- The robot stands on the lowered platform, 25 to 29 cm from the counter. Closer, its thighs touch the
   padded panels; further away or on the raised platform it does not reach the tilted crate.
 - **Its camera does not see the box.** The front wall of the tilted crate hides it. With a crate of
   120 mm, `PickingStation(crate_height=0.12)`, it sees most of what it can reach.

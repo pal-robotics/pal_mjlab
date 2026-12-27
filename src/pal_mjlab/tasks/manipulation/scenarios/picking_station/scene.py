@@ -80,12 +80,12 @@ class StationRanges:
   platform: tuple[float, float] = (0.194, 0.210)
   """How high the robot stands over the showroom's floor. The platform is measured to 0.202
   when it is lowered, give or take 8 mm. It can go up, but then the robot has to stand further
-  away, because its knees meet the padded panels."""
+  away, because the padded panels meet its thighs nearer to the knees."""
   sink: tuple[float, float] = (0.002, 0.006)
   """How far a sole with 40 kg on it sinks into the platform, which is made of foam. A guess:
   nobody measured it. Not above 6 mm, see `foam.py`."""
   ahead: tuple[float, float] = (0.25, 0.29)
-  """How far the counter's edge is from the robot. Below 0.25 its knees touch the pads."""
+  """How far the counter's edge is from the robot. Below 0.25 its thighs touch the pads."""
   aside: tuple[float, float] = (-0.04, 0.04)
   """How far the middle of its opening is to its left."""
   turn: tuple[float, float] = (-4.0, 4.0)

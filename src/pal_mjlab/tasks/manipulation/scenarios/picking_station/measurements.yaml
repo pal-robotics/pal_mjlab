@@ -151,7 +151,7 @@ back:   # openings for the conveyors in the rear of the body, one entry for each
   lanes_z: {value: [1.30, 1.345, 0.76], unit: m, source: "same", uncertainty: 0.05, note: "tops of the rollers"}
 
 robot:   # where Kangaroo stands, not a part of the station
-  ahead: {value: 0.27, unit: m, source: "reach study of the session environment (dossier/HANDOVER.md)", uncertainty: 0.02, note: "from its origin to the counter's front edge; closer than 0.25 its knees touch the pads"}
+  ahead: {value: 0.27, unit: m, source: "reach study of the session environment (dossier/HANDOVER.md)", uncertainty: 0.02, note: "from its origin to the counter's front edge; closer than 0.25 its thighs touch the lower edge of the pads"}
 
 side_door:   # at the right end (y = -2.256)
   x: {value: [0.86, 1.47], unit: m, source: "photo 2, 8", uncertainty: 0.02}
