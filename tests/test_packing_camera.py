@@ -443,7 +443,7 @@ def test_every_combination_can_be_asked_for() -> None:
 
   def parsed(title: str, *args: str) -> TrainConfig:
     default = TrainConfig.from_task(task_name("Camera", title))
-    args = [f"--env.{arg}" if arg.count(".") else arg for arg in args]
+    args = [f"--env.{arg}" if arg[0].isalpha() and "." in arg else arg for arg in args]
     return tyro.cli(TrainConfig, args=args, default=default, config=mjlab.TYRO_FLAGS)
 
   behind = "scene.sensors.0.backgrounds"
@@ -455,6 +455,12 @@ def test_every_combination_can_be_asked_for() -> None:
   assert cfg.events["scenarios"].params["shares"] == {"table": 2, "picking_station": 1}
   shares = background_shares(cfg.scene.sensors[0].backgrounds)
   assert shares == {"rooms": 3, "showroom": 1}
+  for title, term in (
+    ("PickingStation", "scene"),
+    ("Library", "scene_picking_station"),
+  ):
+    cfg = parsed(title, f"events.{term}.params.ranges.platform", "(0.2,0.5)").env
+    assert cfg.events[term].params["ranges"].platform == (0.2, 0.5)
 
 
 def test_a_policy_is_judged_in_the_scanned_rooms_unless_asked() -> None:

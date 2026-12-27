@@ -30,7 +30,7 @@ from pal_mjlab.tasks.manipulation.scenarios.picking_station import (
 )
 from pal_mjlab.tasks.manipulation.scenarios.picking_station.conveyor import send
 from pal_mjlab.tasks.manipulation.scenarios.places import facts, places
-from pal_mjlab.tasks.manipulation.scenarios.scene import put
+from pal_mjlab.tasks.manipulation.scenarios.scene import build, put
 from pal_mjlab.tasks.manipulation.scenarios.table import Table
 from test_eurobox import unpainted
 
@@ -174,17 +174,97 @@ def test_boxes_lie_still_on_the_tilted_floor(env) -> None:
     assert moved.max() < 0.003, moved
 
 
-def test_nothing_touches_the_robot_at_first(env) -> None:
-  env.reset(seed=1)
+def _touching(env) -> set[tuple[str, ...]]:
+  """Which entities touch each other now."""
   model = env.sim.mj_model
   body = [model.body(model.geom_bodyid[g]).name for g in range(model.ngeom)]
-  _wait(env, 60)
   contacts = env.sim.data.contact.geom[: int(env.sim.data.nacon[0])]
-  pairs = {
+  return {
     tuple(sorted(body[g].split("/")[0] for g in pair)) for pair in contacts.tolist()
   }
+
+
+def test_nothing_touches_the_robot_at_first(env) -> None:
+  env.reset(seed=1)
+  _wait(env, 60)
   # Only the feet on the ground, and the box in its crate.
+  assert _touching(env) == {("robot", "terrain"), ("box", "station_full")}
+
+
+HEIGHTS = (0.20, 0.30, 0.40, 0.50)
+
+
+@pytest.fixture(scope="module")
+def heights():
+  """Two robots on a mat at each of the heights, all in one simulation: as near to the counter
+  as they get, and turned as far as they are, to the left and to the right."""
+  scenario = PickingStation()
+  env = _make_env(scenario, 2 * len(HEIGHTS))
+  env.reset(seed=4)
+  draws = []
+  for height in HEIGHTS:
+    for turn in (-4.0, 4.0):
+      closest = StationRanges(
+        platform=(height, height), ahead=(0.0, 0.0), turn=(turn, turn)
+      )
+      draws.append(scenario.draw(env, 1, closest))
+  layout, poses = (
+    {name: torch.cat([one[part][name] for one in draws]) for name in draws[0][part]}
+    for part in (0, 1)
+  )
+  build(env, torch.arange(len(draws)), layout, poses)
+  env.sim.forward()
+  yield env
+  env.close()
+
+
+def _spans(env, pattern: str) -> tuple[torch.Tensor, torch.Tensor]:
+  """The lowest and the highest point of what is seen of these geoms, (n,), from the ground."""
+  station, model = env.scene["station"], env.sim.mj_model
+  low, high = [], []
+  for geom in station.indexing.geom_ids[station.find_geoms(pattern)[0]].tolist():
+    if model.geom_type[geom] == mujoco.mjtGeom.mjGEOM_MESH:
+      mesh = model.geom_dataid[geom]
+      start, count = model.mesh_vertadr[mesh], model.mesh_vertnum[mesh]
+      points = torch.tensor(model.mesh_vert[start : start + count])
+      points = points.expand(env.num_envs, -1, -1)
+    else:
+      signs = torch.cartesian_prod(*3 * [torch.tensor([-1.0, 1.0])])
+      points = signs * env.sim.model.geom_size[:, geom][:, None]
+    turn = matrix_from_quat(env.sim.data.geom_xquat[:, geom])
+    up = (points @ turn.mT)[..., 2] + env.sim.data.geom_xpos[:, geom, 2:]
+    low.append(up.min(1).values)
+    high.append(up.max(1).values)
+  return torch.stack(low).min(0).values, torch.stack(high).max(0).values
+
+
+def test_the_mat_is_under_every_robots_feet_at_its_height(heights) -> None:
+  height = _layout(heights)["platform"]
+  assert height.tolist() == pytest.approx([h for h in HEIGHTS for _ in range(2)])
+  mat_low, mat_high = _spans(heights, "platform_inner_platform")
+  assert mat_high.abs().max() < 2e-3, "the robot's ground is where the mat is seen"
+  _, outer = _spans(heights, "platform_outer_platform")
+  assert torch.allclose(outer, 0.202 - height, atol=2e-3), "the outer part stays"
+  lift_low, lift_high = _spans(heights, "platform_lift")
+  assert (lift_high > mat_low).all() and (lift_high < mat_high).all(), "no gap above it"
+  assert (lift_low < outer).all() and (lift_low > -height).all(), "nor below"
+
+
+def test_robots_stand_on_the_mat_at_every_height(heights) -> None:
+  """For 5 s, near the counter and turned, and only their feet touch anything."""
+  robot = heights.scene["robot"].data
+  _wait(heights, 60)
+  pairs = _touching(heights)
+  _wait(heights, 190)
+  pairs |= _touching(heights)
   assert pairs == {("robot", "terrain"), ("box", "station_full")}
+  assert (robot.root_link_pos_w[:, 2] > 0.85).all()
+  assert (robot.projected_gravity_b[:, 2] < -0.98).all()
+
+
+def test_the_mat_has_limits(env) -> None:
+  with pytest.raises(ValueError, match="0.19 to 0.54"):
+    PickingStation().draw(env, 1, StationRanges(platform=(0.3, 0.6)))
 
 
 def test_a_box_below_the_opening_is_done(env) -> None:

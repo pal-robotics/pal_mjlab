@@ -69,6 +69,26 @@ _TIPPING = 0.12
 _CELLS = (3, 2)
 """Several boxes start in cells of the crate's floor, so many along its length and width."""
 _FEET = ".*_foot.*_collision"
+_LOWERED = _M.platform.height_low
+HIGHEST = 0.54
+"""Metres. There the mat's rear edge meets the panel that curves back below the counter."""
+_NEAREST = (
+  (_LOWERED, 0.25),
+  (0.25, 0.284),
+  (0.30, 0.320),
+  (0.35, 0.349),
+  (0.40, 0.372),
+  (0.45, 0.390),
+  (0.50, 0.402),
+  (HIGHEST, 0.418),
+)
+"""How high the mat is, and how far the counter's edge then has to be ahead of a robot that
+looks straight at it, so that its legs stay 5 mm away from the padded panels at any height of
+its base, 0.61 to 0.95 m."""
+_LEGS = 0.16
+"""Metres from the robot's middle to where a thigh is furthest ahead."""
+_LIFT = 0.05
+"""Metres over the floor, inside both parts of the platform, where what lifts the mat begins."""
 _GAP = 0.001
 """Metres between a box and the wall that it leans on."""
 
@@ -78,14 +98,14 @@ class StationRanges:
   """Metres, kilograms and degrees, drawn evenly. What is not here is as measured."""
 
   platform: tuple[float, float] = (0.194, 0.210)
-  """How high the robot stands over the showroom's floor. The platform is measured to 0.202
-  when it is lowered, give or take 8 mm. It can go up, but then the robot has to stand further
-  away, because the padded panels meet its thighs nearer to the knees."""
+  """How high the mat that the robot stands on is over the showroom's floor, from 0.19 to
+  `HIGHEST`. An operator can adjust it. Lowered, it is measured to 0.202, give or take 8 mm. One
+  photograph shows it at 0.299. How high the real one goes is not known."""
   sink: tuple[float, float] = (0.002, 0.006)
   """How far a sole with 40 kg on it sinks into the platform, which is made of foam. A guess:
   nobody measured it. Not above 6 mm, see `foam.py`."""
-  ahead: tuple[float, float] = (0.25, 0.29)
-  """How far the counter's edge is from the robot. Below 0.25 its thighs touch the pads."""
+  ahead: tuple[float, float] = (0.0, 0.04)
+  """How much further from the counter's edge the robot stands than it has to, see `nearest`."""
   aside: tuple[float, float] = (-0.04, 0.04)
   """How far the middle of its opening is to its left."""
   turn: tuple[float, float] = (-4.0, 4.0)
@@ -158,10 +178,37 @@ def _neighbours(height: float) -> mujoco.MjSpec:
   return spec
 
 
+def nearest(platform: torch.Tensor, turn: torch.Tensor) -> torch.Tensor:
+  """How far the counter's edge has to be ahead of the robot, (n,) metres, so that its legs do
+  not touch the padded panels. The higher the mat, the nearer to its knees the panels are, and
+  the further ahead its thighs."""
+  heights, distances = platform.new_tensor(_NEAREST).unbind(1)
+  above = torch.searchsorted(heights.contiguous(), platform).clamp(1, len(heights) - 1)
+  low, high = heights[above - 1], heights[above]
+  share = ((platform - low) / (high - low)).clamp(0, 1)
+  straight = torch.lerp(distances[above - 1], distances[above], share)
+  return straight + _LEGS * turn.abs().sin()
+
+
 def _station() -> mujoco.MjSpec:
   """All that stands still. What the robot stands on is the simulation's ground, and
-  `put_up` makes it soft."""
+  `put_up` makes it soft, and brings the mat that is seen up to it."""
   spec = station_spec(crates=("waiting",))
+  # The mat is 17 cm thick. What is under it when it is higher up is a guess: a dark box.
+  dark = [0.03, 0.03, 0.035, 1]
+  spec.add_material(name="station_lift", rgba=dark, roughness=0.9, metallic=0)
+  mat = _M.platform
+  middle, half = (mat.inner_front_x + mat.inner_back_x) / 2, mat.inner_half_length
+  spec.body("platform_inner").add_geom(
+    name="platform_lift",
+    type=mujoco.mjtGeom.mjGEOM_BOX,
+    size=[(mat.inner_back_x - mat.inner_front_x) / 2 - 0.03, half - 0.03, 0.001],
+    pos=[middle, 0, _LIFT],
+    material="station_lift",
+    contype=0,
+    conaffinity=0,
+    group=2,
+  )
   for geom in list(spec.geoms):
     if geom.name.startswith("platform_") and geom.name.endswith("_collision"):
       spec.delete(geom)
@@ -246,18 +293,22 @@ class PickingStation(Scenario):
   def draw_layout(
     self, env: ManagerBasedRlEnv, number: int, ranges: StationRanges
   ) -> Values:
+    if not 0.19 <= min(ranges.platform) <= max(ranges.platform) <= HIGHEST:
+      raise ValueError(f"the mat goes from 0.19 to {HIGHEST} m, not {ranges.platform}")
     row = torch.zeros(number, device=env.device)
+    platform = _between(ranges.platform, row)
+    turn = torch.deg2rad(_between(ranges.turn, row))
     boxes = 1 + len(self.boxes)
     size = torch.rand((number, boxes, 3), device=env.device)
     low = size.new_tensor([ranges.box_long[0], *2 * [ranges.box_short[0]]])
     high = size.new_tensor([ranges.box_long[1], *2 * [ranges.box_short[1]]])
     half = (low + (high - low) * size) / 2
     return {
-      "platform": _between(ranges.platform, row),
+      "platform": platform,
       "sink": _between(ranges.sink, row),
-      "ahead": _between(ranges.ahead, row),
+      "ahead": nearest(platform, turn) + _between(ranges.ahead, row),
       "aside": _between(ranges.aside, row),
-      "turn": torch.deg2rad(_between(ranges.turn, row)),
+      "turn": turn,
       "side": torch.where(torch.rand_like(row) < ranges.left_share, 1.0, -1.0),
       "box_half": half[:, 0],
       "box_mass": _between(ranges.box_mass, row),
@@ -326,8 +377,15 @@ class PickingStation(Scenario):
     station = env.scene["station"]
     waiting = station.indexing.geom_ids[station.find_geoms("crate_waiting.*")[0]]
     other = 2 * abs(_M.waiting_crate.y) * (layout["side"][:, None] < 0)
-    usual = env.sim.get_default_field("geom_pos")[waiting, 0]
-    model.geom_pos[rows, waiting, 0] = usual + other
+    usual = env.sim.get_default_field("geom_pos")
+    model.geom_pos[rows, waiting, 0] = usual[waiting, 0] + other
+    # The robot is always on the simulation's ground. The mat under it goes to its height.
+    mat = station.indexing.geom_ids[station.find_geoms("platform_inner_.*")[0]]
+    lift = station.indexing.geom_ids[station.find_geoms("platform_lift")[0][0]]
+    raised = layout["platform"] - _LOWERED
+    model.geom_pos[rows, mat, 2] = usual[mat, 2] + raised[:, None]
+    model.geom_pos[env_ids, lift, 2] = _LIFT + raised / 2
+    model.geom_size[env_ids, lift, 2] = (raised / 2).clamp(min=0.001)
     halves = [layout["box_half"], *layout["others_half"].unbind(1)]
     for name, half in zip(("box", *self.boxes), halves, strict=True):
       put_box(env, env_ids, name, half, layout["box_mass"], poses[name])
