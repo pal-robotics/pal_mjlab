@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import mujoco
+import mujoco_warp as mjwarp
 import torch
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationTermCfg
@@ -14,11 +17,16 @@ from mjlab.sensor import SensorCfg
 
 from pal_mjlab.photoreal.encoder import PatchEncoder
 from pal_mjlab.photoreal.randomize import randomize_look
-from pal_mjlab.photoreal.sensor import PhotorealCamera, PhotorealCameraCfg
+from pal_mjlab.photoreal.sensor import (
+  PhotorealCamera,
+  PhotorealCameraCfg,
+  PhotorealImages,
+)
 from pal_mjlab.tasks.manipulation.eurobox.events import (
   eurobox_materials,
   randomize_label,
 )
+from pal_mjlab.tasks.manipulation.packing.late import LatePictures
 from pal_mjlab.tasks.manipulation.packing.scene import CRATE_ENTITIES
 
 if TYPE_CHECKING:
@@ -62,10 +70,66 @@ def read_rooms(path: Path, for_testing: bool = False) -> tuple[str, ...]:
 
 
 class PackingCamera(PhotorealCamera):
+  """Its images come in some time after they are drawn. `data` has those that have come in.
+
+  Args:
+    delay: seconds. Every robot draws its usual delay from this range for each episode.
+    delay_spread: seconds. How much later or earlier than usual each image comes in at most.
+  """
+
+  def __init__(
+    self, cfg: PhotorealCameraCfg, delay: tuple[float, float], delay_spread: float
+  ) -> None:
+    super().__init__(cfg)
+    self._range, self._spread = delay, delay_spread
+
+  def initialize(
+    self,
+    mj_model: mujoco.MjModel,
+    model: mjwarp.Model,
+    data: mjwarp.Data,
+    device: str,
+  ) -> None:
+    super().initialize(mj_model, model, data, device)
+    num_envs, height, width = self._images.shape
+    most = math.ceil((self._range[1] + self._spread) / self.cfg.period) + 1
+    self._late = LatePictures(num_envs, (height, width, 3), most, device)
+    self._usual = torch.zeros(num_envs, device=device)
+    self._delay = torch.zeros(num_envs, device=device)
+    """Of the next image that is drawn."""
+
   @property
   def new(self) -> torch.Tensor:
-    """(num_envs,) whose image was drawn at this very step. To be asked after `data`."""
-    return self._drawn
+    """(num_envs,) whose image came in at this very step. To be asked after `data`."""
+    return self._late.new
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    super().reset(env_ids)
+    env_ids = slice(None) if env_ids is None else env_ids
+    self._late.forget(env_ids)
+    if self._range[1] > 0:  # else the dice are left alone, for the same looks as ever
+      env_ids = torch.arange(len(self._usual), device=self._device)[env_ids]
+      low, high = self._range
+      self._usual[env_ids] = low + (high - low) * self.dice.roll(env_ids, 1)[:, 0]
+      self._draw_delay(env_ids)
+
+  def update(self, dt: float) -> None:
+    drawn = self._drawn.nonzero()[:, 0]
+    super().update(dt)
+    self._late.wait(dt)
+    if self._range[1] > 0 and len(drawn) > 0:
+      self._draw_delay(drawn)
+
+  def _draw_delay(self, env_ids: torch.Tensor) -> None:
+    aside = self._spread * (2 * self.dice.roll(env_ids, 1)[:, 0] - 1)
+    self._delay[env_ids] = (self._usual[env_ids] + aside).clamp(min=0)
+
+  def _compute_data(self) -> PhotorealImages:
+    rgb = super()._compute_data().rgb
+    drawn = self._drawn.nonzero()[:, 0]
+    self._late.send(rgb[drawn], drawn, self._delay[drawn])
+    self._late.receive()
+    return PhotorealImages(rgb=self._late.seen)
 
 
 @dataclass
@@ -82,8 +146,17 @@ class PackingCameraCfg(SensorCfg):
   num_spots: int = 128
   """Most places to hold in GPU memory, 33 MB each."""
   period: float = 0.1
+  delay: tuple[float, float] = (0.0, 0.0)
+  """Seconds from an image to the policy, as in `PackingCamera`."""
+  delay_spread: float = 0.0
+  """The same."""
 
   def build(self) -> PackingCamera:
+    if 2 * self.delay_spread >= self.period:
+      raise ValueError(
+        f"with a delay_spread of {self.delay_spread} s, images that are taken every "
+        f"{self.period} s could overtake each other"
+      )
     rooms = _find(self.rooms, "scans/training_rooms.txt")
     return PackingCamera(
       PhotorealCameraCfg(
@@ -92,13 +165,15 @@ class PackingCameraCfg(SensorCfg):
         textures=str(_find(self.textures, "scans/textures")),
         num_spots=self.num_spots,
         period=self.period,
-      )
+      ),
+      self.delay,
+      self.delay_spread,
     )
 
 
 class Patches:
   """Observation term: what the frozen encoder makes of each robot's newest image,
-  (n, patches, size) in float16. Images are encoded once, when they are drawn.
+  (n, patches, size) in float16. Images are encoded once, when they come in.
 
   Parameters: `backbone`, the folder of DINOv3's weights, by default
   `backbones/dinov3_vits16`.
@@ -121,7 +196,7 @@ class Patches:
 
 
 def image_is_new(env: ManagerBasedRlEnv) -> torch.Tensor:
-  """(n, 1) whether the newest image shows this very moment."""
+  """(n, 1) whether the newest image came in at this very step."""
   camera = env.scene[CAMERA]
   _ = camera.data  # draws what is due
   return camera.new[:, None]

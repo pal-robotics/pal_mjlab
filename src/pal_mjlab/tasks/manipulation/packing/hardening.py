@@ -26,6 +26,14 @@ class Hardening:
   """m/s and rad/s that a push adds at most, forwards, sideways and turning."""
   push_every: Range = (1.5, 3.0)
   """Seconds from one push to the next."""
+  image_delay: Range = (0.06, 0.2)
+  """Seconds from an image to the policy, drawn for every episode. At best that is one image
+  of a camera at 30 Hz and a fast encoder. At worst it is a ROS driver, where about 120 ms
+  were reported for a D435, and the encoder on a processor, 66 ms on an Intel Core 7 240H.
+  Not measured on the robot."""
+  image_delay_spread: float = 0.02
+  """How much later or earlier each image comes in. Twice the standard deviation of a network
+  that sees, which is 7 to 9 ms on the robot of Imai et al., 2021."""
 
 
 def hardening_events(ranges: Hardening) -> dict[str, EventTermCfg]:

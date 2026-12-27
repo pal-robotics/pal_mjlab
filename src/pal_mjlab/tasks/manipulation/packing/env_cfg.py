@@ -274,7 +274,9 @@ def packing_camera_env_cfg(
   cfg.scene.sensors = (camera, *cfg.scene.sensors)  # `sensors.0` on the command line
   cfg.events |= look_events()
   if not play:
-    cfg.events |= hardening_events(Hardening())
+    harder = Hardening()
+    camera.delay, camera.delay_spread = harder.image_delay, harder.image_delay_spread
+    cfg.events |= hardening_events(harder)
     cfg.events["look"].params["ranges"] = HARDER_LOOK
   del cfg.observations["state"]
   patches = ObservationTermCfg(func=Patches, params={"backbone": backbone})

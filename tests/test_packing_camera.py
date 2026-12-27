@@ -60,7 +60,12 @@ def data(tmp_path_factory) -> Path:
   return folder
 
 
-def _make_env(data: Path, starts: str | None = None) -> ManagerBasedRlEnv:
+def _make_env(
+  data: Path,
+  starts: str | None = None,
+  delay: tuple[float, float] = (0.0, 0.0),
+  delay_spread: float = 0.0,
+) -> ManagerBasedRlEnv:
   cfg = packing_camera_env_cfg(
     ROBOTS,
     starts,
@@ -68,6 +73,8 @@ def _make_env(data: Path, starts: str | None = None) -> ManagerBasedRlEnv:
     textures=str(data / "textures"),
     backbone=str(WEIGHTS),
   )
+  camera = cfg.scene.sensors[0]
+  camera.delay, camera.delay_spread = delay, delay_spread
   with unpainted():
     return ManagerBasedRlEnv(cfg, "cuda:0")
 
@@ -137,6 +144,46 @@ def test_only_new_images_are_encoded(env) -> None:
 
   rgb = env.scene["camera"].data.rgb
   assert (term.encoder(rgb).float() - before.float()).abs().max() < 0.2
+
+
+def _delays(env: ManagerBasedRlEnv, steps: int = 60) -> torch.Tensor:
+  """Seconds from when an image was drawn until it came in, (steps, robots), NaN where none
+  did. Every image but the first of the episode counts."""
+  camera, taken, delays = env.scene["camera"], {}, []
+  for step in range(steps):
+    if camera._drawn.any():
+      images = wp.to_torch(camera._images).view(torch.uint8)
+      taken[step] = images.view(*camera.data.rgb.shape[:3], 4)[..., :3].clone()
+    late = torch.full((ROBOTS,), torch.nan, device=env.device)
+    for when, images in taken.items():
+      same = (images == camera.data.rgb).flatten(1).all(1)
+      late[same & env.obs_buf["fresh"][:, 0]] = (step - when) * env.step_dt
+    assert torch.equal(late.isfinite(), env.obs_buf["fresh"][:, 0])
+    delays.append(late)
+    _step(env, waist=1.0)
+  assert (delays[0] == 0).all(), "the first is there at once"
+  return torch.stack(delays[1:])
+
+
+@needs_gpu
+def test_images_come_in_late_by_a_time_of_each_robots_own(data) -> None:
+  env = _make_env(data, delay=(0.06, 0.2), delay_spread=0.02)
+  usual = []
+  for seed in range(2):
+    env.reset(seed=seed)
+    delays = _delays(env)
+    low, high = delays.nanquantile(0.0, 0), delays.nanquantile(1.0, 0)
+    # They come in at the next control step, so up to 0.02 s after their delay.
+    assert low.min() > 0.04 - 1e-4 and high.max() < 0.24 + 1e-4
+    assert 0.01 < (high - low).max() < 0.06 + 1e-4
+    usual.append(delays.nanmean(0))
+    assert usual[-1].max() - usual[-1].min() > 0.07
+  assert (usual[0] - usual[1]).abs().max() > 0.04, "every episode has its own"
+
+  encoder = env.observation_manager.get_term_cfg("patches", "patches").func.encoder
+  seen = encoder(env.scene["camera"].data.rgb).float()
+  assert (seen - env.obs_buf["patches"].float()).abs().max() < 0.2
+  env.close()
 
 
 @needs_gpu
