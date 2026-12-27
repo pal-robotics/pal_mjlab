@@ -1,0 +1,162 @@
+# Mecalux's high-performance pick station, as in the showroom in Barcelona. Metres, degrees.
+#
+# Frame: origin on the showroom's floor below the middle of the counter's front edge, +x from
+# the operator into the station, +y to the operator's left, z up.
+#
+# source:
+#   published       a document of Mecalux, linked
+#   photo ...       derived from photos: all cameras and the station were fitted together
+#                   (measure/solve.py), scaled by the 600 x 400 mm rims of the crates
+#   guessed         nothing shows it; the note says why this value
+# uncertainty: honest one-sigma. It includes 1 % of the scale, which would stretch everything
+#   together. Checks of the scale: people come out 1.73, 1.76 and 1.83 m tall.
+# Photo numbers are those of ../reference. "gallery 2" is the frontal view from the same gallery
+#   on mecalux.com/warehouse-automation/pick-station (image-gallery-02_diseno-ergonomico).
+#
+# The fit gave a pitch of 0.497 m for openings, 0.993 m for the front panels. They are taken to
+# be 0.500 and 1.000 m, and all other lengths were stretched by the same 0.6 %.
+
+version: 3   # 2: openings.back_x was 0.423. 3: back and robot are new
+
+frame:
+  floor: {value: 0.0, unit: m, source: definition, uncertainty: 0.0}
+
+overall:
+  length: {value: 4.51, unit: m, source: "photo 2, 8", uncertainty: 0.05, note: "along y, of the main body; it is symmetric about y = 0"}
+  back_x: {value: 1.61, unit: m, source: "photo 2, 8", uncertainty: 0.03, note: "back of the bodywork; conveyors join behind it"}
+  height: {value: 1.80, unit: m, source: "photo 1, 2, 7, 8, gallery 2", uncertainty: 0.02, note: "top of the blue lid, without the screen"}
+  orders: {value: 6, unit: "", source: "published https://mecaluxcom.cdnwm.com/pdf/catalogues/catalogue-pick-station.6.2.pdf", uncertainty: 0}
+  payload_per_order: {value: 50, unit: kg, source: "published, same brochure", uncertainty: 0}
+  conveyor_speed: {value: 0.667, unit: m/s, source: "published, same brochure (40 m/min)", uncertainty: 0}
+
+counter:
+  height: {value: 1.215, unit: m, source: "photo 1, 2, 7, 8, gallery 2", uncertainty: 0.015, note: "top of the wood over the showroom's floor; 1.013 over the lowered platform"}
+  thickness: {value: 0.027, unit: m, source: "photo 1, 2, 8", uncertainty: 0.003}
+  length: {value: 3.564, unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.04, note: "end to end, y = -1.782 to 1.782"}
+  depth: {value: 0.50, unit: m, source: "photo 1, 2, 8", uncertainty: 0.01, note: "x = 0 to the front of the main body"}
+  end_radius: {value: 0.28, unit: m, source: "photo 2, 8", uncertainty: 0.02, note: "of the rounded ends, seen from above"}
+  stop_button_x: {value: 0.245, unit: m, source: "photo 1, 2, 7, 8", uncertainty: 0.01}
+  stop_button_y: {value: 1.612, unit: m, source: "photo 1, 2, 8", uncertainty: 0.02, note: "one at + and one at -"}
+
+openings:
+  number: {value: 6, unit: "", source: "photo 8", uncertainty: 0}
+  pitch: {value: 0.500, unit: m, source: "photo 2, 7, 8", uncertainty: 0.005, note: "middles at y = 1.25, 0.75, 0.25, -0.25, -0.75, -1.25"}
+  width: {value: 0.367, unit: m, source: "photo 2, 7, 8", uncertainty: 0.005, note: "along y; as wide as the inside of a crate"}
+  front_x: {value: 0.103, unit: m, source: "photo 2, 7, 8", uncertainty: 0.006}
+  back_x: {value: 0.436, unit: m, source: "photo 2, 7, 8", uncertainty: 0.010, note: "right under the front of the rail, which hides it; its round corners begin at 0.424"}
+  corner_radius: {value: 0.012, unit: m, source: "photo 7", uncertainty: 0.004}
+
+order_crates:   # under the openings
+  number: {value: 6, unit: "", source: "photo 7, 8", uncertainty: 0}
+  size: {value: [0.6, 0.4, 0.24], unit: m, source: "published for the crate; height guessed to be that of the crates above", uncertainty: 0.0}
+  long_side_along: {value: x, unit: "", source: "photo 7, gallery 2", uncertainty: 0, note: "the long side points into the station, the short side faces the operator"}
+  front_x: {value: 0.120, unit: m, source: "photo 1, 7, gallery 2", uncertainty: 0.012, note: "their outside; they reach back to 0.72, under the main body"}
+  rim_z: {value: 1.163, unit: m, source: "photo 7", uncertainty: 0.012, note: "52 mm under the top of the wood"}
+  bottom_z: {value: 0.923, unit: m, source: "photo 7 for the rim, less a crate of 240 mm", uncertainty: 0.02}
+
+main_body:
+  front_x: {value: 0.500, unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.008}
+  corner_radius: {value: 0.14, unit: m, source: "photo 2, 8", uncertainty: 0.02, note: "of the upright edges at both ends"}
+  seam_y: {value: 2.11, unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.015, note: "where the corner pieces begin, lower and upper body"}
+
+slope:   # the slanted wood behind the counter, on both sides of the ramp
+  low_x: {value: 0.500, unit: m, source: "photo 1, 2, 8", uncertainty: 0.008}
+  low_z: {value: 1.265, unit: m, source: "photo 1, 2, 8", uncertainty: 0.015}
+  high_x: {value: 0.967, unit: m, source: "photo 1, 2, 7, 8, gallery 2", uncertainty: 0.01}
+  high_z: {value: 1.405, unit: m, source: "photo 1, 2, 7, 8, gallery 2", uncertainty: 0.015}
+  angle: {value: 16.7, unit: deg, source: "photo 1, 2, 7, 8", uncertainty: 0.7}
+  inner_y: {value: 0.665, unit: m, source: "photo 2, 7, 8, gallery 2", uncertainty: 0.008, note: "wood from here outwards, to both sides"}
+
+ramp:   # dark, in the middle, with two lanes for crates side by side
+  angle: {value: 16.7, unit: deg, source: "photo 2, 7, 8: parallel to the slope", uncertainty: 0.7}
+  width: {value: 1.33, unit: m, source: "photo 2, 7, 8", uncertainty: 0.015, note: "y = -0.665 to 0.665; a blue strip of 50 mm at both edges"}
+  belts_y: {value: [0.605, 0.093, -0.093, -0.605], unit: m, source: "photo 2, 8 for the right lane; the left one mirrored", uncertainty: 0.01, note: "thin orange belts"}
+  lane_y: {value: [0.350, -0.350], unit: m, source: "photo 1, 2, 7, 8", uncertainty: 0.01}
+  above_slope: {value: 0.016, unit: m, source: "photo 2, 7, 8", uncertainty: 0.008, note: "the crate's underside over the plane of the wood"}
+
+full_crate:   # the tilted one, on the left lane
+  size: {value: [0.4, 0.6, 0.24], unit: m, source: "published; the photos give 0.235 for the height", uncertainty: 0.005, note: "short side down the ramp (x), long side along y, label towards the operator"}
+  x: {value: 0.714, unit: m, source: "photo 1, 2, 7, 8, gallery 2", uncertainty: 0.01, note: "middle of its underside"}
+  y: {value: 0.354, unit: m, source: "photo 1, 2, 7, 8", uncertainty: 0.01}
+  z: {value: 1.346, unit: m, source: "photo 1, 2, 7, 8", uncertainty: 0.015}
+  tilt: {value: 16.9, unit: deg, source: "photo 1, 2, 7, 8", uncertainty: 0.5, note: "its front, towards the operator, is lower"}
+
+waiting_crate:   # upright on the conveyor, over the right lane
+  front_x: {value: 0.953, unit: m, source: "photo 2, 7, 8", uncertainty: 0.02}
+  y: {value: -0.333, unit: m, source: "photo 2, 8", uncertainty: 0.015}
+  bottom_z: {value: 1.418, unit: m, source: "photo 2, 8", uncertainty: 0.02, note: "top of the conveyor's rollers"}
+
+conveyor:   # inside the mouth, behind the ramp
+  roller_pitch: {value: 0.096, unit: m, source: "photo 2", uncertainty: 0.004, note: "rollers lie along x, so crates come in sideways, along y"}
+  roller_diameter: {value: 0.05, unit: m, source: "guessed, the usual size; photo 7 agrees", uncertainty: 0.005}
+  rollers_x: {value: [1.08, 1.49], unit: m, source: "photo 7 for where they begin; their far end is guessed", uncertainty: 0.05}
+  guide_x: {value: 1.51, unit: m, source: "photo 7", uncertainty: 0.05, note: "pale rail behind the crates, 45 mm high, its top at z = 1.49"}
+
+upper_body:
+  front_x: {value: 0.967, unit: m, source: "photo 1, 2, 7, 8, gallery 2", uncertainty: 0.01}
+  bottom_z: {value: 1.405, unit: m, source: "same", uncertainty: 0.015}
+  top_z: {value: 1.802, unit: m, source: "same", uncertainty: 0.02}
+  mouth_y: {value: 0.665, unit: m, source: "same", uncertainty: 0.008, note: "open from -0.665 to 0.665"}
+  mouth_top_z: {value: 1.745, unit: m, source: "same", uncertainty: 0.018}
+
+rail:   # dark blue, in three pieces, with the lights; under a light grey trim
+  light_x: {value: 0.452, unit: m, source: "photo 1, 2, 7, 8, gallery 2", uncertainty: 0.008}
+  light_z: {value: 1.245, unit: m, source: "same", uncertainty: 0.015, note: "30 mm over the wood"}
+  light_pitch: {value: 0.497, unit: m, source: "same", uncertainty: 0.005, note: "one at the middle of every opening"}
+  half_length: {value: 1.471, unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.015}
+  gaps_y: {value: [0.497, -0.485], unit: m, source: "photo 2, 7, 8, gallery 2", uncertainty: 0.01, note: "between its three pieces"}
+  low_edge: {value: [0.436, 1.219], unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.01, note: "x, z"}
+  high_edge: {value: [0.482, 1.263], unit: m, source: "same", uncertainty: 0.01, note: "x, z; it leans back by about 45 degrees"}
+  trim_top_z: {value: 1.328, unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.015, note: "highest part of the station that hands must cross"}
+  trim_x: {value: 0.478, unit: m, source: "same", uncertainty: 0.01}
+  trim_half_length_top: {value: 1.467, unit: m, source: "same", uncertainty: 0.015}
+  trim_half_length: {value: 1.627, unit: m, source: "same", uncertainty: 0.015, note: "it comes down to 1.279 there"}
+  two_buttons_y: {value: [0.028, -0.011], unit: m, source: "same", uncertainty: 0.005}
+
+screen:
+  centre: {value: [0.572, 0.014, 2.003], unit: m, source: "photo 1, 2, 8, gallery 2; its height can be adjusted", uncertainty: 0.02}
+  width: {value: 0.757, unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.02, note: "of the housing: a 32 inch screen"}
+  height: {value: 0.446, unit: m, source: "same", uncertainty: 0.02}
+  tilt: {value: 25.4, unit: deg, source: "same", uncertainty: 1.5, note: "its top leans towards the operator"}
+
+front:   # below the counter
+  panel_x: {value: 0.005, unit: m, source: "photo 1, 2, 8", uncertainty: 0.008}
+  panel_seams_y: {value: [1.5, 0.5, -0.5, -1.5], unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.008}
+  panel_bottom_z: {value: 0.686, unit: m, source: "photo 1, 2, gallery 2", uncertainty: 0.012}
+  window_width: {value: 0.372, unit: m, source: "photo 1, 2, 8, gallery 2", uncertainty: 0.006, note: "one in front of every opening"}
+  window_bottom_z: {value: 0.996, unit: m, source: "same", uncertainty: 0.013}
+  window_top_z: {value: 1.133, unit: m, source: "same", uncertainty: 0.013}
+  pad_width: {value: 0.895, unit: m, source: "photo 1, 8, gallery 2", uncertainty: 0.01, note: "three, in the middle of every panel"}
+  pad_bottom_z: {value: 0.698, unit: m, source: "same", uncertainty: 0.013}
+  pad_top_z: {value: 0.972, unit: m, source: "same", uncertainty: 0.013}
+  pad_thickness: {value: 0.03, unit: m, source: guessed, uncertainty: 0.01, note: "how far they stand out towards the operator's knees"}
+  base_x: {value: 0.228, unit: m, source: "photo 1, gallery 2", uncertainty: 0.02, note: "blue base; it curves back from the panels' lower edge to here at z = 0.46, then goes straight down"}
+
+platform:
+  height_low: {value: 0.202, unit: m, source: "photo 2, gallery 2", uncertainty: 0.008, note: "inner and outer part flush, when lowered"}
+  height_raised: {value: 0.299, unit: m, source: "photo 8", uncertainty: 0.012, note: "inner part in photo 8; published: the operator adjusts it. Its range is not known"}
+  inner_front_x: {value: -0.970, unit: m, source: "photo 2, 8, gallery 2", uncertainty: 0.015, note: "edge farthest from the counter"}
+  inner_back_x: {value: 0.147, unit: m, source: "same", uncertainty: 0.02}
+  inner_half_length: {value: 1.553, unit: m, source: "same", uncertainty: 0.02}
+  outer_front_x: {value: -1.206, unit: m, source: "same", uncertainty: 0.015}
+  outer_back_x: {value: 0.178, unit: m, source: "same", uncertainty: 0.02}
+  outer_half_length: {value: 1.787, unit: m, source: "same", uncertainty: 0.02}
+  steps: {value: 2, unit: "", source: "photo 8", uncertainty: 0, note: "floor to outer part 0.202, outer to raised inner part 0.097"}
+
+back:   # openings for the conveyors in the rear of the body, one entry for each lane
+  lanes_y: {value: [1.80, -1.58, 1.20], unit: m, source: "photo 8 and 9, measured by the session showroom", uncertainty: 0.05, note: "middles; two upper lanes and a lower one. The sheet around them is guessed"}
+  lanes_width: {value: [0.70, 0.70, 0.45], unit: m, source: "same", uncertainty: 0.05}
+  lanes_z: {value: [1.30, 1.345, 0.76], unit: m, source: "same", uncertainty: 0.05, note: "tops of the rollers"}
+
+robot:   # where Kangaroo stands, not a part of the station
+  ahead: {value: 0.27, unit: m, source: "reach study of the session environment (dossier/HANDOVER.md)", uncertainty: 0.02, note: "from its origin to the counter's front edge; closer than 0.25 its knees touch the pads"}
+
+side_door:   # at the right end (y = -2.256)
+  x: {value: [0.86, 1.47], unit: m, source: "photo 2, 8", uncertainty: 0.02}
+  z: {value: [0.125, 1.15], unit: m, source: "photo 2, 8", uncertainty: 0.02}
+
+logo:   # on the upper body, left of the mouth
+  y: {value: [1.816, 0.956], unit: m, source: "photo 1, gallery 2", uncertainty: 0.01}
+  badge_diameter: {value: 0.153, unit: m, source: "same", uncertainty: 0.004}
+  letters_height: {value: 0.089, unit: m, source: "same", uncertainty: 0.004}
+  middle_z: {value: 1.622, unit: m, source: "same", uncertainty: 0.015}

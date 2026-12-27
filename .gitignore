@@ -25,4 +25,5 @@ _build/
 # Data
 artifacts/
 *.npz
+!src/pal_mjlab/**/assets/*.npz
 motion.mp4

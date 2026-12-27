@@ -1,0 +1,97 @@
+{
+ "bodywork_wood": {
+  "body": "bodywork",
+  "material": "wood",
+  "triangles": 880
+ },
+ "bodywork_details": {
+  "body": "bodywork",
+  "material": "details",
+  "triangles": 1749
+ },
+ "bodywork_grey": {
+  "body": "bodywork",
+  "material": "grey",
+  "triangles": 1191
+ },
+ "bodywork_blue": {
+  "body": "bodywork",
+  "material": "blue",
+  "triangles": 561
+ },
+ "bodywork_platform": {
+  "body": "bodywork",
+  "material": "platform",
+  "triangles": 28
+ },
+ "bodywork_glow": {
+  "body": "bodywork",
+  "material": "glow",
+  "triangles": 96
+ },
+ "ramp_details": {
+  "body": "ramp",
+  "material": "details",
+  "triangles": 336
+ },
+ "screen_details": {
+  "body": "screen",
+  "material": "details",
+  "triangles": 476
+ },
+ "screen_glow": {
+  "body": "screen",
+  "material": "glow",
+  "triangles": 2
+ },
+ "platform_outer_platform": {
+  "body": "platform_outer",
+  "material": "platform",
+  "triangles": 321
+ },
+ "platform_outer_glow": {
+  "body": "platform_outer",
+  "material": "glow",
+  "triangles": 13
+ },
+ "platform_inner_platform": {
+  "body": "platform_inner",
+  "material": "platform",
+  "triangles": 312
+ },
+ "platform_inner_glow": {
+  "body": "platform_inner",
+  "material": "glow",
+  "triangles": 12
+ },
+ "light_1": {
+  "body": "bodywork",
+  "material": "light_1",
+  "triangles": 128
+ },
+ "light_2": {
+  "body": "bodywork",
+  "material": "light_2",
+  "triangles": 126
+ },
+ "light_3": {
+  "body": "bodywork",
+  "material": "light_3",
+  "triangles": 126
+ },
+ "light_4": {
+  "body": "bodywork",
+  "material": "light_4",
+  "triangles": 126
+ },
+ "light_5": {
+  "body": "bodywork",
+  "material": "light_5",
+  "triangles": 126
+ },
+ "light_6": {
+  "body": "bodywork",
+  "material": "light_6",
+  "triangles": 128
+ }
+}

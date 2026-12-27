@@ -1,0 +1,206 @@
+{
+ "frame": {
+  "floor": 0.0
+ },
+ "overall": {
+  "length": 4.51,
+  "back_x": 1.61,
+  "height": 1.8,
+  "orders": 6,
+  "payload_per_order": 50,
+  "conveyor_speed": 0.667
+ },
+ "counter": {
+  "height": 1.215,
+  "thickness": 0.027,
+  "length": 3.564,
+  "depth": 0.5,
+  "end_radius": 0.28,
+  "stop_button_x": 0.245,
+  "stop_button_y": 1.612
+ },
+ "openings": {
+  "number": 6,
+  "pitch": 0.5,
+  "width": 0.367,
+  "front_x": 0.103,
+  "back_x": 0.436,
+  "corner_radius": 0.012
+ },
+ "order_crates": {
+  "number": 6,
+  "size": [
+   0.6,
+   0.4,
+   0.24
+  ],
+  "long_side_along": "x",
+  "front_x": 0.12,
+  "rim_z": 1.163,
+  "bottom_z": 0.923
+ },
+ "main_body": {
+  "front_x": 0.5,
+  "corner_radius": 0.14,
+  "seam_y": 2.11
+ },
+ "slope": {
+  "low_x": 0.5,
+  "low_z": 1.265,
+  "high_x": 0.967,
+  "high_z": 1.405,
+  "angle": 16.7,
+  "inner_y": 0.665
+ },
+ "ramp": {
+  "angle": 16.7,
+  "width": 1.33,
+  "belts_y": [
+   0.605,
+   0.093,
+   -0.093,
+   -0.605
+  ],
+  "lane_y": [
+   0.35,
+   -0.35
+  ],
+  "above_slope": 0.016
+ },
+ "full_crate": {
+  "size": [
+   0.4,
+   0.6,
+   0.24
+  ],
+  "x": 0.714,
+  "y": 0.354,
+  "z": 1.346,
+  "tilt": 16.9
+ },
+ "waiting_crate": {
+  "front_x": 0.953,
+  "y": -0.333,
+  "bottom_z": 1.418
+ },
+ "conveyor": {
+  "roller_pitch": 0.096,
+  "roller_diameter": 0.05,
+  "rollers_x": [
+   1.08,
+   1.49
+  ],
+  "guide_x": 1.51
+ },
+ "upper_body": {
+  "front_x": 0.967,
+  "bottom_z": 1.405,
+  "top_z": 1.802,
+  "mouth_y": 0.665,
+  "mouth_top_z": 1.745
+ },
+ "rail": {
+  "light_x": 0.452,
+  "light_z": 1.245,
+  "light_pitch": 0.497,
+  "half_length": 1.471,
+  "gaps_y": [
+   0.497,
+   -0.485
+  ],
+  "low_edge": [
+   0.436,
+   1.219
+  ],
+  "high_edge": [
+   0.482,
+   1.263
+  ],
+  "trim_top_z": 1.328,
+  "trim_x": 0.478,
+  "trim_half_length_top": 1.467,
+  "trim_half_length": 1.627,
+  "two_buttons_y": [
+   0.028,
+   -0.011
+  ]
+ },
+ "screen": {
+  "centre": [
+   0.572,
+   0.014,
+   2.003
+  ],
+  "width": 0.757,
+  "height": 0.446,
+  "tilt": 25.4
+ },
+ "front": {
+  "panel_x": 0.005,
+  "panel_seams_y": [
+   1.5,
+   0.5,
+   -0.5,
+   -1.5
+  ],
+  "panel_bottom_z": 0.686,
+  "window_width": 0.372,
+  "window_bottom_z": 0.996,
+  "window_top_z": 1.133,
+  "pad_width": 0.895,
+  "pad_bottom_z": 0.698,
+  "pad_top_z": 0.972,
+  "pad_thickness": 0.03,
+  "base_x": 0.228
+ },
+ "platform": {
+  "height_low": 0.202,
+  "height_raised": 0.299,
+  "inner_front_x": -0.97,
+  "inner_back_x": 0.147,
+  "inner_half_length": 1.553,
+  "outer_front_x": -1.206,
+  "outer_back_x": 0.178,
+  "outer_half_length": 1.787,
+  "steps": 2
+ },
+ "back": {
+  "lanes_y": [
+   1.8,
+   -1.58,
+   1.2
+  ],
+  "lanes_width": [
+   0.7,
+   0.7,
+   0.45
+  ],
+  "lanes_z": [
+   1.3,
+   1.345,
+   0.76
+  ]
+ },
+ "robot": {
+  "ahead": 0.27
+ },
+ "side_door": {
+  "x": [
+   0.86,
+   1.47
+  ],
+  "z": [
+   0.125,
+   1.15
+  ]
+ },
+ "logo": {
+  "y": [
+   1.816,
+   0.956
+  ],
+  "badge_diameter": 0.153,
+  "letters_height": 0.089,
+  "middle_z": 1.622
+ }
+}
