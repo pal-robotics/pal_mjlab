@@ -44,7 +44,8 @@ LOOKS = {
   "black": Look((0.014, 0.014, 0.015), 0.55),
   "post": Look((0.012, 0.016, 0.03), 0.4),
   "pad": Look((0.075, 0.076, 0.080), 0.7, texture="leather", metres=0.12),
-  "rubber": Look((0.066, 0.067, 0.074), 0.68, texture="rubber", metres=1.6),
+  "foam": Look((0.064, 0.065, 0.071), 0.90, texture="foam", metres=1.6),
+  "foam_worn": Look((0.064, 0.065, 0.071), 0.90, texture="foam_worn", metres=0.0),
   "aluminium": Look((0.60, 0.56, 0.53), 0.5),
   "aluminium_dark": Look((0.22, 0.22, 0.24), 0.45),
   "steel": Look((0.55, 0.54, 0.52), 0.3, metallic=1.0),
@@ -178,41 +179,78 @@ def leather(size: int) -> dict[str, np.ndarray]:
   return {"colour": _bytes(encoded(colour)), "normal": _normal_map(height, texel)}
 
 
-def rubber(size: int) -> dict[str, np.ndarray]:
-  """Dark matting that people stand on: grain, dust, and pale scuffs of shoes."""
+def foam(size: int) -> dict[str, np.ndarray]:
+  """A dark, matt foam mat: fine grain, dust, and a few pale scuffs."""
   rng = np.random.default_rng(4)
   shape = (size, size)
   dust = _noise(rng, shape, size / 14) + 0.7 * _noise(rng, shape, size / 40)
-  fine = rng.normal(size=shape)
   scuffs = Image.new("L", (size, size), 0)
   draw = ImageDraw.Draw(scuffs)
-  for _ in range(70):
+  for _ in range(40):
     x, y = rng.uniform(0, size, 2)
-    long, wide = rng.uniform(0.02, 0.09) * size, rng.uniform(0.004, 0.02) * size
-    a = rng.uniform(0, 300)
+    long, wide = rng.uniform(0.02, 0.09) * size, rng.uniform(0.002, 0.008) * size
+    start, turn = rng.uniform(0, 300), rng.uniform(20, 70)
+    pale = int(rng.uniform(50, 150))
     for dx in (-size, 0, size):
       for dy in (-size, 0, size):
         box = [x + dx - long, y + dy - long * 0.6, x + dx + long, y + dy + long * 0.6]
-        draw.arc(
-          box,
-          a,
-          a + rng.uniform(20, 70),
-          fill=int(rng.uniform(60, 200)),
-          width=max(1, int(wide / 3)),
-        )
+        draw.arc(box, start, start + turn, fill=pale, width=max(1, int(wide)))
   scuffs = gaussian_filter(np.asarray(scuffs, float) / 255, size / 700, mode="wrap")
   scuffs *= np.clip(0.5 + 0.5 * _noise(rng, shape, size / 120), 0, 1.5)
-  pale = np.clip(0.08 + 0.028 * dust + 0.35 * scuffs, 0, 0.6)
-  look = np.array(LOOKS["rubber"].colour)
-  colour = look * (1 + 0.10 * fine + 0.03 * dust)[..., None]
-  colour += pale[..., None] * (np.array([0.20, 0.20, 0.20]) - colour)
-  roughness = LOOKS["rubber"].roughness + 0.04 * dust + 0.03 * fine
-  height = 3e-5 * gaussian_filter(fine, 0.7, mode="wrap")
-  return {
-    "colour": _bytes(encoded(colour)),
-    "roughness": _grey(roughness),
-    "normal": _normal_map(height, LOOKS["rubber"].metres / size),
-  }
+  return _foam_maps(rng, 0.02 * dust + 0.3 * scuffs, np.zeros(shape))
+
+
+def foam_worn(size: int, metres=(3.03, 1.04)) -> dict[str, np.ndarray]:
+  """The mat that the operator stands on, +y to the right and into the station upwards.
+
+  Faint prints of shoes lie on it, most of them close to the counter and before the
+  crates, where it is also a little paler from use.
+  """
+  wide, high = size, round(size * metres[1] / metres[0])
+  texel = metres[0] / wide
+  shape, rng = (high, wide), np.random.default_rng(11)
+  dust = _noise(rng, shape, 0.11 / texel, wrap=False)
+  dust += 0.7 * _noise(rng, shape, 0.04 / texel, wrap=False)
+  prints = np.zeros(shape)
+  for _ in range(46):
+    middle = np.array([rng.normal(0.0, 0.62), rng.normal(0.70, 0.16)])  # y, and up
+    turn = np.radians(rng.normal(0, 22) + 90 * (rng.random() < 0.15))
+    left = rng.random() < 0.5
+    prints += rng.uniform(0.15, 1.0) * _shoe(shape, texel, middle, turn, left)
+  across, up = np.meshgrid(
+    (np.arange(wide) + 0.5) * texel - metres[0] / 2,
+    (np.arange(high)[::-1] + 0.5) * texel,
+  )
+  used = np.exp(-0.5 * (across / 0.85) ** 2 - 0.5 * ((up - 0.68) / 0.22) ** 2)
+  patchy = np.clip(0.6 + 0.4 * _noise(rng, shape, 0.02 / texel, wrap=False), 0, 1.5)
+  prints = gaussian_filter(np.clip(prints, 0, 1.6) * patchy, 0.0022 / texel)
+  return _foam_maps(rng, 0.018 * dust + 0.045 * used + 0.085 * prints, prints)
+
+
+def _foam_maps(rng, pale: np.ndarray, pressed: np.ndarray) -> dict[str, np.ndarray]:
+  look = LOOKS["foam"]
+  fine = rng.normal(size=pale.shape)
+  pale = np.clip(0.08 + pale, 0, 0.6)[..., None]
+  colour = np.array(look.colour) * (1 + 0.07 * fine)[..., None]
+  colour += pale * (np.array([0.195, 0.197, 0.21]) - colour)
+  roughness = look.roughness - 0.05 * pressed + 0.015 * fine
+  return {"colour": _bytes(encoded(colour)), "roughness": _grey(roughness)}
+
+
+def _shoe(shape, texel: float, middle, turn: float, left: bool) -> np.ndarray:
+  """The print of a working shoe, 0 to 1: its outline, and bars across it."""
+  high, wide = shape
+  across = (np.arange(wide) + 0.5) * texel - wide * texel / 2 - middle[0]
+  up = ((np.arange(high)[::-1] + 0.5) * texel - middle[1])[:, None]
+  a = np.cos(turn) * up - np.sin(turn) * across  # along the shoe, the toe ahead
+  b = np.sin(turn) * up + np.cos(turn) * across
+  b = b if left else -b
+  ball = ((a - 0.055) / 0.090) ** 2 + ((b + 0.004) / 0.050) ** 2
+  heel = ((a + 0.100) / 0.046) ** 2 + (b / 0.037) ** 2
+  waist = np.maximum(np.abs(a + 0.035) / 0.055, np.abs(b - 0.006) / 0.026) ** 4
+  inside = np.clip(4 * (1 - np.minimum(np.minimum(ball, heel), 1.5 * waist)), 0, 1)
+  bars = 0.55 + 0.45 * np.tanh(3 * np.sin(2 * np.pi * (a + 0.12 * np.abs(b)) / 0.017))
+  return inside * bars
 
 
 def ramp(size: int, metres=(1.21, 0.52)) -> dict[str, np.ndarray]:
@@ -450,7 +488,8 @@ def textures(fine: bool = False) -> dict[str, dict[str, np.ndarray]]:
     "paint": paint(256 * big),
     "coarse_paint": paint(256 * big, coarse=True),
     "leather": leather(256 * big),
-    "rubber": rubber(1024 * big),
+    "foam": foam(1024 * big),
+    "foam_worn": foam_worn(1024 * big),
     "ramp": ramp(1024 * big),
     "trim": trim(2048 * big),
     "ring_face": ring_face(64 * big * big),

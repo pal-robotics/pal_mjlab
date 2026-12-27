@@ -868,39 +868,46 @@ def _platform(m, fine, around, bevel) -> list[Part]:
   p = m.platform
   top = p.height_low
   cap, thick = 0.040, 0.012
+  edge = top - 0.0025
+  """How high the bright edges are, a little lower than the foam."""
   light = (top - 0.031, top - 0.0165)
   """Between what heights the strip of light is."""
 
   def stage(x0, x1, half, bottom, body, post: float, hole=None):
-    """A slab with bright edges. The hole is the x0, x1 and half length of what it
-    leaves out."""
+    """A slab of foam with bright edges. The hole is the x0, x1 and half length of what
+    it leaves out."""
     r = 0.003
     corner = post
+    # The foam lies a little over the bright edges, and is round where it ends.
+    soft, ledge = 0.006, cap - 0.003
+    near, wide = x0 + ledge, half - ledge
     if hole:
       hx0, hx1, hy = hole
-      floor = join(
-        block((x0 + cap, -half + cap, bottom), (hx0, half - cap, top - 0.0008)),
-        both(block((hx0, hy, bottom), (x1, half - cap, top - 0.0008))),
-      )
+      ring = [(near, -wide), (x1, -wide), (x1, -hy), (hx0, -hy)]
+      ring += [(x, -y) for x, y in ring[::-1]]
       back = []
     else:
-      floor = block(
-        (x0 + cap, -half + cap, bottom), (x1 - cap, half - cap, top - 0.0008)
-      )
+      ring = [(near, -wide), (x1 - ledge, -wide), (x1 - ledge, wide), (near, wide)]
       back = [
-        block((x1 - cap, -half + corner, top - thick), (x1, half - corner, top), r)
+        block((x1 - cap, -half + corner, top - thick), (x1, half - corner, edge), r)
       ]
+    steps = 6 if fine else 2
+    foam = prism(np.array(ring), bottom, top, top=soft, steps=steps)
+    if not hole:  # its wear is painted for this one place
+      flat = foam.points[foam.faces][..., 1::-1]
+      low, high = flat.min((0, 1)), flat.max((0, 1))
+      foam = foam._replace(places=(flat - low) / (high - low))
     caps = join(
       block(
         (x0, -half + corner, top - thick),
-        (x0 + cap, half - corner, top),
+        (x0 + cap, half - corner, edge),
         r,
         min(bevel, 3),
       ),
       both(
         block(
           (x0 + corner, half - cap, top - thick),
-          (x1 - (0 if hole else corner), half, top),
+          (x1 - (0 if hole else corner), half, edge),
           r,
           min(bevel, 3),
         )
@@ -957,16 +964,23 @@ def _platform(m, fine, around, bevel) -> list[Part]:
       2 * around,
     )
     posts = both(
-      prism(post_outline, bottom, top + 0.0005, top=0.002, steps=min(bevel, 3))
+      prism(post_outline, bottom, edge + 0.0005, top=0.002, steps=min(bevel, 3))
     )
     if not hole:
       rear = prism(
-        box_outline(x1 - corner, x1, half - corner, half), bottom, top - 0.001
+        box_outline(x1 - corner, x1, half - corner, half), bottom, edge - 0.001
       )
       posts = join(posts, both(rear))
     name = body.split("_")[1]
+    seams = []
+    if hole:  # where two pieces of the mat meet
+      cut = block(
+        (near + 0.004, hy - 0.001, top), (hx0 - 0.004, hy + 0.001, top + 1e-4)
+      )
+      seams = [Part(f"{name}_seams", "post", both(cut), body)]
     return [
-      Part(f"{name}_rubber", "rubber", floor, body),
+      Part(f"{name}_foam", "foam" if hole else "foam_worn", foam, body),
+      *seams,
       Part(f"{name}_edges", "aluminium", caps, body),
       Part(f"{name}_grooves", "aluminium_dark", grooves, body),
       Part(f"{name}_led", "led", lights, body),

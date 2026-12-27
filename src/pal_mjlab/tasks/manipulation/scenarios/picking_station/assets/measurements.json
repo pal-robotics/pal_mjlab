@@ -162,6 +162,8 @@
   "outer_front_x": -1.206,
   "outer_back_x": 0.178,
   "outer_half_length": 1.787,
+  "surface": "foam mat",
+  "sink": 0.004,
   "steps": 2
  },
  "back": {

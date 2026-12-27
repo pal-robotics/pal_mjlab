@@ -34,6 +34,11 @@ from PIL import Image
 from pal_mjlab.photoreal.materials import add_texture
 from pal_mjlab.tasks.manipulation.eurobox.shape import crate_mesh, sheet
 from pal_mjlab.tasks.manipulation.eurobox.spec import add_materials, collision_boxes
+from pal_mjlab.tasks.manipulation.scenarios.picking_station.station.foam import (
+  KANGAROO,
+  Sole,
+  foam_contact,
+)
 from pal_mjlab.tasks.manipulation.scenarios.picking_station.station.geometry import (
   frame,
 )
@@ -61,9 +66,18 @@ _STRETCHED = (0.25, 0.42)
 """Between these heights the bodywork is all upright, so that is where another height of
 the counter makes it longer or shorter. Everything above moves as one."""
 LIGHTS = (1, 2, 3, 4, 5, 6)
-FRICTION = {"wood": 0.4, "metal": 0.3, "rubber": 0.9, "plastic": 0.3, "pads": 0.6}
-"""Nobody measured any of it."""
+FRICTION = {
+  "wood": 0.4,
+  "metal": 0.3,
+  "foam": 0.6,
+  "rubber": 0.9,
+  "plastic": 0.3,
+  "pads": 0.6,
+}
+"""Nobody measured any of it. That of the foam is what Kangaroo's feet had before."""
 _SINK = 0.0002
+FOAM_PRIORITY = 2
+"""Over the 1 of feet, grippers and crates."""
 _ROLE = mujoco.mjtTextureRole
 _TYPE = mujoco.mjtGeom
 
@@ -77,6 +91,9 @@ def station_spec(
   robot_ahead: float | None = None,
   friction: dict[str, float] | None = None,
   lit: tuple[int, ...] = LIGHTS,
+  platform_sink: float | None = None,
+  sole: Sole = KANGAROO,
+  timestep: float = 0.005,
 ) -> mujoco.MjSpec:
   """The station, standing on the floor in the shared frame.
 
@@ -95,6 +112,10 @@ def station_spec(
     robot_ahead: from the robot's origin to the front edge of the counter, metres.
     friction: other values than those of `FRICTION`, all of which are guesses.
     lit: which of the six lights are on.
+    platform_sink: how far a sole with 40 kg on it sinks into the platform, metres, up
+      to 0.006. It decides the contact with the feet, whatever they bring themselves.
+    sole: whose sole that is.
+    timestep: of the physics, seconds.
   """
   m = measures()
   lift = 0.0 if counter_height is None else counter_height - m.counter.height
@@ -117,7 +138,9 @@ def station_spec(
   _add_station_materials(spec, lit)
   _add_visuals(spec, bodies, frames, lift)
   if touch:
-    _add_touch(bodies, frames, lift, platform_raise, slides)
+    sink = m.platform.sink if platform_sink is None else platform_sink
+    foam = foam_contact(sink, sole, timestep)
+    _add_touch(bodies, frames, lift, platform_raise, slides, foam)
   places = crate_places(lift, rim_depth)
   _add_places(root, bodies["platform_inner"], places, robot_ahead)
   if crates:
@@ -453,7 +476,7 @@ def touch_shapes(m) -> list[tuple]:
     "platform_front",
     (p.outer_front_x, -p.outer_half_length, 0),
     (p.inner_front_x - 0.006, p.outer_half_length, high),
-    "rubber",
+    "foam",
     "platform_outer",
   )
   for side, name in ((1, "left"), (-1, "right")):
@@ -462,27 +485,27 @@ def touch_shapes(m) -> list[tuple]:
       f"platform_{name}",
       (p.inner_front_x - 0.006, y0, 0),
       (p.outer_back_x, y1, high),
-      "rubber",
+      "foam",
       "platform_outer",
     )
   box(
     "platform_inner",
     (p.inner_front_x, -p.inner_half_length, 0.03),
     (p.inner_back_x, p.inner_half_length, high),
-    "rubber",
+    "foam",
     "platform_inner",
   )
   return shapes
 
 
-def _add_touch(bodies, frames, lift, platform_raise, slides) -> None:
+def _add_touch(bodies, frames, lift, platform_raise, slides, foam) -> None:
   for name, body, shape, at, turn, size, made in touch_shapes(measures()):
     back, origin = frames.get(body, (np.eye(3), np.zeros(3)))
     if body == "platform_inner":
       at = at + (0, 0, platform_raise)
     elif body != "platform_outer":
       at, size = _lifted(at, turn, size, lift)
-    bodies[body].add_geom(
+    geom = bodies[body].add_geom(
       name=f"{name}_collision",
       type=shape,
       pos=back.T @ (at - origin),
@@ -493,6 +516,9 @@ def _add_touch(bodies, frames, lift, platform_raise, slides) -> None:
       friction=[slides[made], 0.005, 0.0001],
       rgba=[0.9, 0.5, 0.1, 0.4],
     )
+    if made == "foam":
+      geom.priority = FOAM_PRIORITY
+      geom.solref, geom.solimp = foam
 
 
 def _add_places(root, platform, places, robot_ahead) -> None:

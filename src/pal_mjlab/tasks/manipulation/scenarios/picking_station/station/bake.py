@@ -49,7 +49,14 @@ GROUPS = {
   "wood": ("wood", "joint"),
   "grey": ("grey", "trim", "trim_edge"),
   "blue": ("blue",),
-  "platform": ("rubber", "aluminium", "aluminium_dark", "platform_blue", "post"),
+  "platform": (
+    "foam",
+    "foam_worn",
+    "aluminium",
+    "aluminium_dark",
+    "platform_blue",
+    "post",
+  ),
   "glow": ("led", "ring", "ring_face", "screen", "lamp_blue", "lamp_green"),
 }
 """Materials that the simulation can tint one by one, by what they are made of. The rest
@@ -71,7 +78,8 @@ _FINE = {
   "black": 200,
   "trim_edge": 220,
   "glass": 330,
-  "rubber": 220,
+  "foam": 200,
+  "foam_worn": 260,
   "pad": 160,
   "logo": 120,
   "led": 120,

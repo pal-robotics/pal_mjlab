@@ -16,7 +16,7 @@
 # The fit gave a pitch of 0.497 m for openings, 0.993 m for the front panels. They are taken to
 # be 0.500 and 1.000 m, and all other lengths were stretched by the same 0.6 %.
 
-version: 3   # 2: openings.back_x was 0.423. 3: back and robot are new
+version: 4   # 2: openings.back_x was 0.423. 3: back and robot are new. 4: the platform is foam
 
 frame:
   floor: {value: 0.0, unit: m, source: definition, uncertainty: 0.0}
@@ -141,6 +141,8 @@ platform:
   outer_front_x: {value: -1.206, unit: m, source: "same", uncertainty: 0.015}
   outer_back_x: {value: 0.178, unit: m, source: "same", uncertainty: 0.02}
   outer_half_length: {value: 1.787, unit: m, source: "same", uncertainty: 0.02}
+  surface: {value: "foam mat", unit: "", source: "Oscar, who knows the machine (2026-12-27)", uncertainty: 0, note: "somewhat deformable foam, not super soft, but the feet do sink a little bit"}
+  sink: {value: 0.004, unit: m, source: guessed, uncertainty: 0.002, note: "how far one of Kangaroo's soles sinks into it under 40 kg, 0.002 to 0.006. A stiff plate as large as a sole (177 cm2) with 40 kg on it would measure it"}
   steps: {value: 2, unit: "", source: "photo 8", uncertainty: 0, note: "floor to outer part 0.202, outer to raised inner part 0.097"}
 
 back:   # openings for the conveyors in the rear of the body, one entry for each lane
