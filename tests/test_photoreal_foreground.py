@@ -328,6 +328,23 @@ def test_distance_is_along_the_ray() -> None:
 
 
 @needs_gpu
+def test_what_is_far_away_does_not_hide_what_is_near() -> None:
+  """MuJoCo's near plane goes with the size of the scene, and so did that of raywarp: with
+  something parked 60 m away, everything within 60 cm of the camera was missing."""
+
+  def near_and_far(body: mujoco.MjsBody) -> None:
+    kind, material = mujoco.mjtGeom.mjGEOM_BOX, "matt"
+    body.add_geom(type=kind, size=[1, 1, 0.1], pos=[0, 0, 2.8], material=material)
+    body.add_geom(type=kind, size=[0.1] * 3, pos=[60, 0, 0], material=material)
+
+  foreground = _from_above(near_and_far, [WHITE])
+  foreground.draw(_all(1))
+  _, coverage, distance = _images(foreground)
+  assert (coverage == 1).all()
+  assert distance[0, 32, 32] == pytest.approx(0.1, abs=1e-3)
+
+
+@needs_gpu
 def test_moving_the_robot_changes_the_replayed_image(robot_scene) -> None:
   scene, sim = robot_scene
   write_default_state(scene, sim)

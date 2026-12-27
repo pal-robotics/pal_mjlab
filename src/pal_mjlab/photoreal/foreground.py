@@ -14,6 +14,9 @@ from pal_mjlab.photoreal.camera_mount import MAIN_LIGHT, CameraMount
 from pal_mjlab.photoreal.light import MainLight
 from pal_mjlab.photoreal.shadows import without_ground
 
+_NEAREST = 0.02
+"""Metres from the camera to the nearest thing that it shows, whatever is in the scene."""
+
 
 class Foreground(Protocol):
   """Draws one camera of every environment. Arrays are (num_envs, height, width)."""
@@ -176,8 +179,11 @@ class RaywarpForeground:
     )
     self._data = _ShownData(data)
     self._model = _ShownModel(mj_model, model, data.nworld)
+    shown = without_ground(mj_model)
+    # raywarp clips where MuJoCo does, which is further away the larger the scene is.
+    shown.vis.map.znear = _NEAREST / shown.stat.extent
     scene = rw_mujoco.scene(
-      without_ground(mj_model),
+      shown,
       self._model,
       self._data,
       adapter=rw_mujoco.Options(geom_groups=(0, 1, 2), use_skybox=False),
