@@ -105,6 +105,25 @@ def test_arm_reset_offsets_cross_default_pose():
     assert low < 0.0 < high, name
 
 
+def test_arm_poses_do_not_penalize_the_policy():
+  """The scripted arms may pass their soft limits; the policy cannot act on that."""
+  cfg = load_env_cfg(TASK)
+  cfg.scene.num_envs = 1
+  env = ManagerBasedRlEnv(cfg, device=get_test_device())
+  try:
+    env.reset()
+    robot = env.scene["robot"]
+    ids = (
+      env.reward_manager.get_term_cfg("dof_pos_limits").params["asset_cfg"].joint_ids
+    )
+    names = [robot.joint_names[i] for i in ids]
+    assert names and not any(name.startswith("arm_") for name in names)
+    assert any(name.startswith("leg_") for name in names)
+    assert any(name.startswith("pelvis_") for name in names)
+  finally:
+    env.close()
+
+
 def test_payload_is_centred_at_default_arm_pose():
   """The two payload masses mirror each other across the base's sagittal plane."""
   cfg = load_env_cfg(TASK)
@@ -199,6 +218,7 @@ def test_rough_payload_task_matches_flat_payload_setup():
   assert rough.scene.terrain.terrain_type == "generator"
   for name in ("payload_mass", "payload_mass_change", "payload_com"):
     assert rough.events[name] == flat.events[name], name
+  assert rough.rewards["dof_pos_limits"] == flat.rewards["dof_pos_limits"]
   assert rough.actions["arm_hold"] == flat.actions["arm_hold"]
   for group in ("actor", "critic"):
     assert "payload_mass" in rough.observations[group].terms

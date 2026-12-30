@@ -879,6 +879,10 @@ def _leg_and_pelvis_payload(
     "mass_range": (0.0, 5.0),  # Real box is 3 kg; train heavier for robustness.
     "empty_prob": 0.4,  # Much of the mission is walking without a box.
   }
+  # The scripted arms may pass their soft limits, which the policy cannot change.
+  cfg.rewards["dof_pos_limits"].params["asset_cfg"] = SceneEntityCfg(
+    "robot", joint_names=(r"(?!arm_).*",)
+  )
   cfg.events["payload_mass"] = EventTermCfg(
     mode="reset", func=mdp.randomize_payload, params=payload_params
   )
