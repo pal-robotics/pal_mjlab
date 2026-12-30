@@ -114,28 +114,40 @@ def randomize_payload(
   asset_cfg: SceneEntityCfg,
   mass_range: tuple[float, float],
   empty_prob: float,
+  arm_action_name: str,
+  arm_ranges: dict[str, dict[str, tuple[float, float]]],
+  box_arm_pose: str,
+  empty_arm_pose_probs: dict[str, float],
   standing_command_name: str | None = None,
-  arm_action_name: str | None = None,
-  arm_offset_ranges: dict[str, tuple[float, float]] | None = None,
 ) -> None:
-  """Sample a held box and split its mass equally between the payload bodies.
+  """Sample a held box, split its mass between the payload bodies, and pose the arms.
 
   With probability ``empty_prob`` no box is held (mass exactly 0), otherwise the
-  box mass is uniform in ``mass_range``. Used at reset and as an interval event
-  that models a pick-up / put-down.
+  box mass is uniform in ``mass_range``. The arm pose follows from it: with a box
+  the arms go to ``box_arm_pose``, without one to a pose drawn from
+  ``empty_arm_pose_probs``. Used at reset and as an interval event that models a
+  pick-up / put-down.
+
+  In the interval event the mass changes when the arm motion starts, so the arms
+  carry the box while still moving to their pose.
 
   Args:
     asset_cfg: Entity and ``body_names`` of the payload point masses.
     mass_range: Total box mass range in kg.
     empty_prob: Probability of holding no box.
+    arm_action_name: The :class:`~pal_mjlab.tasks.velocity.mdp.HoldDefaultJointPosAction`
+      that holds the arms.
+    arm_ranges: Per named arm pose, joint-name regex to the range (rad) of absolute
+      joint positions it is sampled from; joints not matched go to default.
+    box_arm_pose: Name of the pose in ``arm_ranges`` used while holding a box.
+    empty_arm_pose_probs: Relative probability of each pose while holding no box.
     standing_command_name: If set, only envs whose velocity command of this name
-      is a standing command are changed (pick / place happens while standing).
-      Leave unset at reset: commands are resampled after reset events run.
-    arm_action_name: If set, the
-      :class:`~pal_mjlab.tasks.velocity.mdp.HoldDefaultJointPosAction` of this
-      name is retargeted to a new arm pose, so every pick / place moves the arms.
-    arm_offset_ranges: Joint-name regex to offset range (rad) from the default
-      joint position for the new arm pose; joints not matched go to default.
+      is a standing command are changed, and their arms move to the new pose at the
+      speed of the arm action. Leave unset at reset (commands are resampled after
+      reset events run): the arms are then placed in the new pose directly.
+
+  Raises:
+    ValueError: If a pattern in ``arm_ranges`` matches no arm joint.
   """
   env_ids = resolve_env_ids(env, env_ids)
   if standing_command_name is not None:
@@ -153,13 +165,27 @@ def randomize_payload(
     total[:, None] / len(body_ids)
   ).expand(-1, len(body_ids))
 
-  if arm_action_name is not None:
-    arm = env.action_manager.get_term(arm_action_name)
-    target = entity.data.default_joint_pos[env_ids][:, arm.joint_ids].clone()
-    names = [entity.joint_names[i] for i in arm.joint_ids.tolist()]
-    for pattern, (low, high) in (arm_offset_ranges or {}).items():
-      cols = [k for k, name in enumerate(names) if re.fullmatch(pattern, name)]
+  arm = env.action_manager.get_term(arm_action_name)
+  arm_names = [entity.joint_names[i] for i in arm.joint_ids.tolist()]
+  probs = torch.tensor(list(empty_arm_pose_probs.values()), device=env.device)
+  empty_pose = torch.multinomial(probs, n, replacement=True)
+  arm_pos = entity.data.default_joint_pos[env_ids][:, arm.joint_ids].clone()
+  for pose, ranges in arm_ranges.items():
+    in_pose = (total > 0.0) & (pose == box_arm_pose)
+    if pose in empty_arm_pose_probs:
+      index = list(empty_arm_pose_probs).index(pose)
+      in_pose |= (total == 0.0) & (empty_pose == index)
+    for pattern, (low, high) in ranges.items():
+      cols = [k for k, name in enumerate(arm_names) if re.fullmatch(pattern, name)]
       if not cols:
-        raise ValueError(f"'{pattern}' matches none of the arm joints {names}.")
-      target[:, cols] += sample_uniform(low, high, (n, len(cols)), env.device)
-    arm.set_target(env_ids, target)
+        raise ValueError(f"'{pattern}' matches none of the arm joints {arm_names}.")
+      sample = sample_uniform(low, high, (n, len(cols)), env.device)
+      arm_pos[:, cols] = torch.where(in_pose[:, None], sample, arm_pos[:, cols])
+
+  if standing_command_name is not None:
+    arm.set_target(env_ids, arm_pos)
+  else:
+    # The arm action latches this pose when it is reset after the reset events.
+    entity.write_joint_state_to_sim(
+      arm_pos, torch.zeros_like(arm_pos), env_ids=env_ids, joint_ids=arm.joint_ids
+    )

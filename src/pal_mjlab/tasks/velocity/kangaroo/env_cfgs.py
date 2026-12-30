@@ -851,7 +851,8 @@ def pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(
   The box is modelled by the ``payload_left``/``payload_right`` point masses at
   the ``ee_weight_*`` sites, split equally between the hands. Its mass is 0 kg
   (no box) 40% of the time and otherwise 0-5 kg, re-sampled every episode and on
-  pick-up / put-down while standing, which also moves the arms to a new pose.
+  pick-up / put-down while standing. The arms follow the robot's scripted motions:
+  the carry pose with a box; the default, open or carry pose without one.
   The total mass is observed by the critic exactly and by the actor with noise,
   so on hardware an approximate value (0 without box) is enough.
   """
@@ -863,6 +864,18 @@ def pal_kangaroo_leg_and_pelvis_payload_rough_env_cfg(
 ) -> ManagerBasedRlEnvCfg:
   """Rough terrain counterpart of ``pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg``."""
   return _leg_and_pelvis_payload(pal_kangaroo_rough_env_cfg(play), play)
+
+
+def _mirrored_arm_ranges(
+  *left_ranges: tuple[float, float],
+) -> dict[str, tuple[float, float]]:
+  """Joint ranges for both arms from those of ``arm_left_1_joint`` to ``_4_joint``."""
+  ranges = {}
+  for i, (low, high) in enumerate(left_ranges, start=1):
+    ranges[f"arm_left_{i}_joint"] = (low, high)
+    # The axes of joints 1 and 3 are mirrored between the arms.
+    ranges[f"arm_right_{i}_joint"] = (-high, -low) if i in (1, 3) else (low, high)
+  return ranges
 
 
 def _leg_and_pelvis_payload(
@@ -878,7 +891,28 @@ def _leg_and_pelvis_payload(
     "asset_cfg": payload_cfg,
     "mass_range": (0.0, 5.0),  # Real box is 3 kg; train heavier for robustness.
     "empty_prob": 0.4,  # Much of the mission is walking without a box.
+    "arm_action_name": "arm_hold",
+    # Absolute joint ranges (rad) around the scripted arm motions of the robot.
+    # All four joints must vary: the policy observes them, and a joint that never
+    # moves in training gets a huge normalized observation once it does.
+    "arm_ranges": {
+      "default": _mirrored_arm_ranges(
+        (0.04, 0.44), (1.02, 1.62), (1.37, 1.77), (0.5, 1.8)
+      ),
+      # End of box_open; joint 3 is capped by its 2.618 rad limit.
+      "open": _mirrored_arm_ranges(
+        (-0.86, -0.46), (0.31, 0.71), (2.25, 2.6), (1.09, 1.49)
+      ),
+      # box_pick from closing on the box to holding it lifted.
+      "carry": _mirrored_arm_ranges(
+        (-0.6, -0.2), (0.75, 1.17), (1.85, 2.3), (1.4, 1.95)
+      ),
+    },
+    "box_arm_pose": "carry",
+    "empty_arm_pose_probs": {"default": 0.6, "open": 0.2, "carry": 0.2},
   }
+  # Superseded by the arm poses sampled together with the box.
+  del cfg.events["reset_arm_joints"], cfg.events["reset_arm_2_joints"]
   # The scripted arms may pass their soft limits, which the policy cannot change.
   cfg.rewards["dof_pos_limits"].params["asset_cfg"] = SceneEntityCfg(
     "robot", joint_names=(r"(?!arm_).*",)
@@ -905,15 +939,7 @@ def _leg_and_pelvis_payload(
     mode="interval",
     interval_range_s=(2.0, 5.0),
     func=mdp.randomize_payload,
-    params={
-      **payload_params,
-      "standing_command_name": "twist",
-      "arm_action_name": "arm_hold",
-      "arm_offset_ranges": {
-        r"arm_.*_2_joint": (-0.3, 0.3),  # Same ranges as the arm reset events.
-        r"arm_.*_4_joint": (-0.3, 1.0),
-      },
-    },
+    params={**payload_params, "standing_command_name": "twist"},
   )
   cfg.observations["actor"].terms["payload_mass"] = ObservationTermCfg(
     func=mdp.body_mass_sum,

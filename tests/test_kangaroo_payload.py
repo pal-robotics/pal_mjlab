@@ -1,5 +1,7 @@
 """Payload (held box) variant of the flat Leg-Pelvis Kangaroo task."""
 
+import re
+
 import numpy as np
 import pal_mjlab.tasks  # noqa: F401  # Populates the task registry.
 import torch
@@ -97,12 +99,83 @@ def test_pick_place_happens_only_in_standing_envs():
     env.close()
 
 
-def test_arm_reset_offsets_cross_default_pose():
-  """The deployed default arm pose must lie inside the randomized reset range."""
+# Waypoints of the robot's scripted arm motions, joints 1-4 of the left arm (the
+# right arm mirrors joints 1 and 3).
+DEFAULT_POSE = (0.24, 1.32, 1.57, 0.8)
+BOX_OPEN_POSE = (-0.6589, 0.5076, 2.4447, 1.2894)
+BOX_PICK_POSES = (  # From closing on the box to lifted.
+  (-0.3643, 0.9727, 2.1277, 1.5839),
+  (-0.3624, 0.9655, 2.097, 1.6287),
+  (-0.3651, 0.9597, 2.0697, 1.6698),
+  (-0.3725, 0.9548, 2.046, 1.7076),
+  (-0.3844, 0.9508, 2.0256, 1.742),
+  (-0.4006, 0.9478, 2.0083, 1.7731),
+)
+
+
+def _in_pose_ranges(env, joint_pos, pose: str) -> torch.Tensor:
+  """Whether each env's arm joints (``arm_hold`` order) lie in the ranges of a pose."""
+  params = env.event_manager.get_term_cfg("payload_mass").params
+  names = _arm_names(env)
+  inside = torch.ones(len(joint_pos), dtype=torch.bool, device=joint_pos.device)
+  for pattern, (low, high) in params["arm_ranges"][pose].items():
+    cols = [k for k, name in enumerate(names) if re.fullmatch(pattern, name)]
+    q = joint_pos[:, cols]
+    inside &= ((q >= low - 1e-5) & (q <= high + 1e-5)).all(dim=-1)
+  return inside
+
+
+def _arm_names(env) -> list[str]:
+  ids = env.action_manager.get_term("arm_hold").joint_ids
+  return [env.scene["robot"].joint_names[i] for i in ids.tolist()]
+
+
+def _both_arms(env, left_pose: tuple[float, ...]) -> torch.Tensor:
+  q = []
+  for name in _arm_names(env):
+    _, side, joint, _ = name.split("_")
+    mirrored = side == "right" and joint in ("1", "3")
+    q.append(left_pose[int(joint) - 1] * (-1.0 if mirrored else 1.0))
+  return torch.tensor([q], device=env.device)
+
+
+def test_arm_poses_cover_scripted_motions():
+  """Every waypoint of the robot's arm motions is trained, both at reset and on pick / place."""
   cfg = load_env_cfg(TASK)
-  for name in ("reset_arm_joints", "reset_arm_2_joints"):
-    low, high = cfg.events[name].params["position_range"]
-    assert low < 0.0 < high, name
+  cfg.scene.num_envs = 512
+  env = ManagerBasedRlEnv(cfg, device=get_test_device())
+  try:
+    env.reset()
+    robot = env.scene["robot"]
+    arm = env.action_manager.get_term("arm_hold")
+
+    assert _in_pose_ranges(env, _both_arms(env, DEFAULT_POSE), "default").all()
+    assert _in_pose_ranges(env, _both_arms(env, BOX_OPEN_POSE), "open").all()
+    for pose in BOX_PICK_POSES:
+      assert _in_pose_ranges(env, _both_arms(env, pose), "carry").all(), pose
+
+    def check(joint_pos):
+      has_box = _payload_masses(env).sum(dim=-1) > 0.0
+      in_pose = {
+        name: _in_pose_ranges(env, joint_pos, name)
+        for name in ("default", "open", "carry")
+      }
+      assert in_pose["carry"][has_box].all()  # A box is only held in the carry pose.
+      empty = {name: ok[~has_box].float().mean() for name, ok in in_pose.items()}
+      assert min(empty.values()) > 0.05, empty
+      assert empty["default"] > 0.4, empty  # Box-free walking mostly uses the default.
+      torch.testing.assert_close(sum(empty.values()), torch.ones_like(empty["open"]))
+      limits = robot.data.joint_pos_limits[:, arm.joint_ids]
+      assert ((joint_pos >= limits[..., 0]) & (joint_pos <= limits[..., 1])).all()
+
+    check(robot.data.joint_pos[:, arm.joint_ids])
+    torch.testing.assert_close(arm.hold_pos, robot.data.joint_pos[:, arm.joint_ids])
+
+    env.command_manager.get_term("twist").is_standing_env[:] = True
+    env.event_manager.apply(mode="interval", dt=100.0)
+    check(arm._target)
+  finally:
+    env.close()
 
 
 def test_arm_poses_do_not_penalize_the_policy():
@@ -128,8 +201,7 @@ def test_payload_is_centred_at_default_arm_pose():
   """The two payload masses mirror each other across the base's sagittal plane."""
   cfg = load_env_cfg(TASK)
   cfg.scene.num_envs = 1
-  # Keep the arms at their default (deployed) pose.
-  del cfg.events["reset_arm_joints"], cfg.events["reset_arm_2_joints"]
+  del cfg.events["payload_mass"]  # Keep the arms at their default (deployed) pose.
   env = ManagerBasedRlEnv(cfg, device=get_test_device())
   try:
     env.reset()
