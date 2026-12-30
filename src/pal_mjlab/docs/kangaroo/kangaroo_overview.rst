@@ -168,8 +168,15 @@ policy (on the robot a separate arm controller moves them).
   0-5 kg (the real box is 3 kg), split equally between the hands. Each hand's
   mass position is shifted by up to 5 cm to cover box size and grip.
 - While the velocity command is "stand", a pick-up / put-down happens every
-  2-5 s: the box mass is re-sampled and the arms move at 1 rad/s to a new pose
-  around the default one.
+  2-5 s: the box mass is re-sampled and the arms move at 1 rad/s to a new pose.
+- The arm poses cover the scripted ``box_open``, ``box_pick`` and ``box_release``
+  motions of the robot, with some variation on all four joints of each arm. With
+  a box the arms are in the carry pose; without one they are in the default
+  (60%), open (20%) or carry (20%) pose. Episodes also start in these poses, so
+  walking is trained in all of them. Any other arm motion on the robot has to be
+  added to ``arm_ranges`` and trained first.
+- Arm motions are only trained at an exactly zero velocity command, so stop the
+  robot before playing one.
 - The total mass is an actor observation (``payload_mass``, with +/-0.5 kg
   noise) and an exact critic observation. On the robot, feed ``0`` when no box
   is held and the approximate box mass otherwise, and update it when the box is
