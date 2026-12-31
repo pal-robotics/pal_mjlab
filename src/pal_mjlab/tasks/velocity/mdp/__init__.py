@@ -20,3 +20,7 @@ from .scripted_arm_action import (  # noqa: F401
   ScriptedArmAction,
   ScriptedArmActionCfg,
 )
+from .standing_base_height_command import (  # noqa: F401
+  StandingBaseHeightCommand,
+  StandingBaseHeightCommandCfg,
+)
