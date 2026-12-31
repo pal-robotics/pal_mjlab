@@ -10,7 +10,7 @@ from mjlab.tasks.registry import load_env_cfg
 BASE_TASK = "Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated"
 TASK = "Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Height-Actuated"
 ROUGH_TASK = "Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Payload-Height-Actuated"
-MAX_SQUAT = 0.25
+MAX_SQUAT = 0.30
 
 
 @pytest.fixture
@@ -154,6 +154,7 @@ def test_height_task_extends_the_payload_task(task):
   # Commands are computed in order: base_height reads who stands from twist.
   names = list(cfg.commands)
   assert names.index("twist") < names.index("base_height")
+  assert cfg.commands["base_height"].offset_range == (-MAX_SQUAT, 0.0)
   assert cfg.commands["twist"].resampling_time_range[0] >= 5.0
   # The original task is unchanged, so its checkpoints keep working.
   assert "base_height" not in base.commands

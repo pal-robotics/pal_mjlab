@@ -200,7 +200,7 @@ payload task with a base height command, to pick and place the box at lower
 heights. The scripted arm motions stay the same; the legs move them down.
 
 - The actor observes ``base_height_command``: the base height offset in metres from
-  the nominal standing height, from ``0`` to ``-0.25``. The hands move down by the
+  the nominal standing height, from ``0`` to ``-0.30``. The hands move down by the
   same amount.
 - The offset is only trained at an exactly zero velocity command and changes at
   0.2 m/s. On the robot, stop first, ramp the offset at that speed, move the arms,

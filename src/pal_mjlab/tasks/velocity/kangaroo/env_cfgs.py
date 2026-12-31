@@ -871,7 +871,7 @@ def pal_kangaroo_leg_and_pelvis_payload_height_flat_env_cfg(
 ) -> ManagerBasedRlEnvCfg:
   """Flat payload task that also squats to pick / place the box at lower heights.
 
-  Adds a base height command, 0 to -25 cm from nominal, that is only non-zero while
+  Adds a base height command, 0 to -30 cm from nominal, that is only non-zero while
   standing. The scripted arm motions stay the same, the legs move them down.
   """
   return _payload_height(pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(play), play)
@@ -901,7 +901,7 @@ def _payload_height(cfg: ManagerBasedRlEnvCfg, play: bool) -> ManagerBasedRlEnvC
 
   cfg.commands["base_height"] = mdp.StandingBaseHeightCommandCfg(
     resampling_time_range=(3.0, 6.0),
-    offset_range=(-0.25, 0.0),
+    offset_range=(-0.30, 0.0),
     rel_nominal_envs=0.3,
     max_speed=0.2,
   )
