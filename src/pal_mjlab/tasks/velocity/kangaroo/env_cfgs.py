@@ -866,6 +866,70 @@ def pal_kangaroo_leg_and_pelvis_payload_rough_env_cfg(
   return _leg_and_pelvis_payload(pal_kangaroo_rough_env_cfg(play), play)
 
 
+def pal_kangaroo_leg_and_pelvis_payload_height_flat_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Flat payload task that also squats to pick / place the box at lower heights.
+
+  Adds a base height command, 0 to -25 cm from nominal, that is only non-zero while
+  standing. The scripted arm motions stay the same, the legs move them down.
+  """
+  return _payload_height(pal_kangaroo_leg_and_pelvis_payload_flat_env_cfg(play), play)
+
+
+def pal_kangaroo_leg_and_pelvis_payload_height_rough_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Rough terrain counterpart of ``pal_kangaroo_leg_and_pelvis_payload_height_flat_env_cfg``."""
+  return _payload_height(pal_kangaroo_leg_and_pelvis_payload_rough_env_cfg(play), play)
+
+
+def _payload_height(cfg: ManagerBasedRlEnvCfg, play: bool) -> ManagerBasedRlEnvCfg:
+  """Add the standing base height command, its observations and its rewards."""
+  feet_cfg = SceneEntityCfg("robot", site_names=("left_foot", "right_foot"))
+
+  # Stand long and often enough to squat, pick / place the box and rise again.
+  twist_cmd = cfg.commands["twist"]
+  assert isinstance(twist_cmd, UniformVelocityCommandCfg)
+  twist_cmd.resampling_time_range = (5.0, 10.0)
+  twist_cmd.rel_standing_envs = 0.4
+  if not play:
+    cfg.curriculum["standing_envs"].params["stages"] = [
+      {"step": 0, "rel_standing_envs": 0.2},
+      {"step": 10000 * 24, "rel_standing_envs": 0.4},
+    ]
+
+  cfg.commands["base_height"] = mdp.StandingBaseHeightCommandCfg(
+    resampling_time_range=(3.0, 6.0),
+    offset_range=(-0.25, 0.0),
+    rel_nominal_envs=0.3,
+    max_speed=0.2,
+  )
+  for group in ("actor", "critic"):
+    cfg.observations[group].terms["base_height_command"] = ObservationTermCfg(
+      func=mdp.generated_commands, params={"command_name": "base_height"}
+    )
+  cfg.observations["critic"].terms["base_height"] = ObservationTermCfg(
+    func=mdp.base_height_above_feet, params={"asset_cfg": feet_cfg}
+  )
+
+  cfg.rewards["base_height"] = RewardTermCfg(
+    func=mdp.track_standing_base_height_exp,
+    weight=2.0,
+    params={
+      "command_name": "base_height",
+      "velocity_command_name": "twist",
+      "nominal_height": 0.904,  # At the default joint positions.
+      "std": 0.1,
+      "asset_cfg": feet_cfg,
+    },
+  )
+  cfg.rewards["pose"].func = mdp.variable_posture_with_height
+  cfg.rewards["pose"].params["height_command_name"] = "base_height"
+  cfg.rewards["pose"].params["leg_length_joint_names"] = (REGEX_LEG_LENGTH_JOINTS_ONLY,)
+  return cfg
+
+
 def _mirrored_arm_ranges(
   *left_ranges: tuple[float, float],
 ) -> dict[str, tuple[float, float]]:
