@@ -60,11 +60,19 @@ type (Flat, Rough, Stairs) and a model variant:
      - Velocity
      - Flat
      - Simple + payload
+   * - ``Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Height-Actuated``
+     - Velocity
+     - Flat
+     - Simple + payload
    * - ``Mjlab-Velocity-Rough-Pal-Kangaroo``
      - Velocity
      - Rough
      - Simple
    * - ``Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Payload-Actuated``
+     - Velocity
+     - Rough
+     - Simple + payload
+   * - ``Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Payload-Height-Actuated``
      - Velocity
      - Rough
      - Simple + payload
@@ -181,3 +189,27 @@ policy (on the robot a separate arm controller moves them).
   noise) and an exact critic observation. On the robot, feed ``0`` when no box
   is held and the approximate box mass otherwise, and update it when the box is
   picked up or put down.
+
+Payload task at different heights
+---------------------------------
+
+``Mjlab-Velocity-Flat-Pal-Kangaroo-Leg-Pelvis-Payload-Height-Actuated`` and its
+rough terrain variant
+``Mjlab-Velocity-Rough-Pal-Kangaroo-Leg-Pelvis-Payload-Height-Actuated`` extend the
+payload task with a base height command, to pick and place the box at lower
+heights. The scripted arm motions stay the same; the legs move them down.
+
+- The actor observes ``base_height_command``: the base height offset in metres from
+  the nominal standing height, from ``0`` to ``-0.25``. The hands move down by the
+  same amount.
+- The offset is only trained at an exactly zero velocity command and changes at
+  0.2 m/s. On the robot, stop first, ramp the offset at that speed, move the arms,
+  and ramp back to ``0`` before walking.
+- Box changes and arm motions happen at any of these heights.
+- The box has no collision geometry, so the policy does not know about contact
+  between the box and the knees or the table. Check the clearance on the robot
+  before using low heights.
+- Heights above the nominal one need new arm motions in ``arm_ranges`` instead: the
+  legs are almost fully extended when standing.
+- The observations differ from the payload task, so its checkpoints cannot be
+  loaded; train the policy from scratch.
