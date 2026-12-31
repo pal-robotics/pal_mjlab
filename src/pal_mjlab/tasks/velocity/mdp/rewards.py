@@ -8,6 +8,7 @@ from mjlab.entity import Entity
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor.contact_sensor import ContactSensor
+from mjlab.tasks.velocity.mdp import variable_posture
 from mjlab.utils.lab_api.string import (
   resolve_matching_names_values,
 )
@@ -18,6 +19,8 @@ if TYPE_CHECKING:
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.spatial import ConvexHull
+
+from .observations import base_height_above_feet
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
@@ -46,6 +49,68 @@ def torso_height(
   env.extras["log"]["Metrics/mean_height_penalty"] = torch.mean(penalty)
 
   return penalty
+
+
+def track_standing_base_height_exp(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  velocity_command_name: str,
+  nominal_height: float,
+  std: float,
+  asset_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+  """Reward following the commanded base height above the feet while standing.
+
+  Args:
+    command_name: Command with the height offset from ``nominal_height`` (m).
+    velocity_command_name: Velocity command that tells which envs stand. The others
+      get 0, so the height of the gait is not constrained.
+    nominal_height: Base height above the feet (m) at the default pose.
+    std: Height error (m) at which the reward drops to ``exp(-1)``.
+    asset_cfg: Entity and ``site_names`` of the feet.
+  """
+  offset = env.command_manager.get_command(command_name)[:, 0]
+  standing = env.command_manager.get_term(velocity_command_name).is_standing_env
+  error = base_height_above_feet(env, asset_cfg)[:, 0] - (nominal_height + offset)
+  env.extras["log"]["Metrics/standing_base_height_error"] = (
+    error.abs() * standing
+  ).sum() / standing.sum().clamp(min=1)
+  return torch.exp(-torch.square(error / std)) * standing
+
+
+class variable_posture_with_height(variable_posture):
+  """``variable_posture`` whose leg length target follows a base height command.
+
+  With the fixed default pose as target, squatting would lose the whole reward.
+  The base height changes 1:1 with the leg length joints, so the commanded height
+  offset is added to their target.
+
+  Extra params:
+    height_command_name: Command with the base height offset (m).
+    leg_length_joint_names: Patterns of the leg length joints.
+  """
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    super().__init__(cfg, env)
+    self._nominal_joint_pos = self.default_joint_pos
+    asset: Entity = env.scene[cfg.params["asset_cfg"].name]
+    self._leg_length_ids, _ = asset.find_joints(cfg.params["leg_length_joint_names"])
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    height_command_name: str,
+    leg_length_joint_names: tuple[str, ...],
+    **kwargs,
+  ) -> torch.Tensor:
+    del leg_length_joint_names  # Resolved in __init__.
+    # Clone: the nominal tensor is the asset's own default joint position.
+    target = self._nominal_joint_pos.clone()
+    target[:, self._leg_length_ids] += env.command_manager.get_command(
+      height_command_name
+    )
+    self.default_joint_pos = target
+    return super().__call__(env, **kwargs)
 
 
 def stand_still_joint_deviation_l1(

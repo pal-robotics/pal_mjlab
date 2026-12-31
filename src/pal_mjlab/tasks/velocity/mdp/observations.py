@@ -57,3 +57,20 @@ def body_mass_sum(
   entity = env.scene[asset_cfg.name]
   body_ids = entity.indexing.body_ids[asset_cfg.body_ids]
   return env.sim.model.body_mass[:, body_ids].sum(dim=-1, keepdim=True)
+
+
+def base_height_above_feet(
+  env: ManagerBasedRlEnv,
+  asset_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+  """Height of the base above the mean height of the feet, valid on any terrain.
+
+  Args:
+    asset_cfg: Entity and ``site_names`` of the feet.
+
+  Returns:
+    Tensor of shape ``(num_envs, 1)``.
+  """
+  data = env.scene[asset_cfg.name].data
+  feet_z = data.site_pos_w[:, asset_cfg.site_ids, 2].mean(dim=-1)
+  return (data.root_link_pos_w[:, 2] - feet_z).unsqueeze(-1)
